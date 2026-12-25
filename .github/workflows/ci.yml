@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2-utils php-cli xz-utils curl python3
+
+      - name: Static syntax checks
+        run: |
+          bash -n build.sh \
+            src/etc/rc.d/rc.unraid-lucky \
+            src/usr/local/emhttp/plugins/unraid-lucky/scripts/luckyctl \
+            src/usr/local/emhttp/plugins/unraid-lucky/event/started \
+            src/usr/local/emhttp/plugins/unraid-lucky/event/stopping_svcs \
+            tests/*.sh
+          php -l src/usr/local/emhttp/plugins/unraid-lucky/include/Action.php
+
+      - name: Run full test suite
+        run: |
+          bash tests/test-metadata.sh
+          bash tests/test-luckyctl.sh
+          bash tests/test-action-php.sh
+          bash tests/test-page.sh
+          bash tests/test-build.sh
+
+      - name: Ensure dist artifacts match deterministic build
+        run: git diff --exit-code dist/

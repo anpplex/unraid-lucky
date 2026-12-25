@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Plugin>
+  <Name>unraid-lucky</Name>
+  <PluginURL>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/dist/unraid-lucky.plg</PluginURL>
+  <Project>https://github.com/anpplex/unraid-lucky</Project>
+  <Support>https://github.com/anpplex/unraid-lucky/issues</Support>
+  <Category>Network:Proxy Network:DNS Network:Management Tools:Utilities</Category>
+  <Icon>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/assets/unraid-lucky.png</Icon>
+  <Overview>Lucky / Wanji (万吉) native network toolbox plugin for Unraid. Manages upstream Lucky or Wanji core downloads with SHA-256 checksum verification, appdata persistent storage, graceful array shutdown, configuration snapshots, and one-click emergency self-rescue controls.</Overview>
+  <License>MIT</License>
+  <MinVer>6.9.0</MinVer>
+  <Beta>false</Beta>
+  <ReadMe>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/README.md</ReadMe>
+  <ExtraSearchTerms>lucky wanji ddns reverse proxy port forward stun acme ssl waf webdav frp cloudflared wol rclone filebrowser</ExtraSearchTerms>
+</Plugin>

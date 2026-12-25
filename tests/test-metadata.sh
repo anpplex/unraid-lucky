@@ -10,10 +10,19 @@ assert_file() {
 assert_file ".gitignore"
 assert_file "LICENSE"
 assert_file "VERSION"
+assert_file "ca_profile.xml"
+assert_file "plugins/unraid-lucky.xml"
 assert_file "assets/unraid-lucky.png"
 assert_file "src/usr/local/emhttp/plugins/unraid-lucky/unraid-lucky.png"
 assert_file "src/usr/local/emhttp/plugins/unraid-lucky/README.md"
 assert_file "src/usr/local/emhttp/plugins/unraid-lucky/default/unraid-lucky.cfg"
+
+xmllint --noout "$ROOT/ca_profile.xml"
+xmllint --noout "$ROOT/plugins/unraid-lucky.xml"
+grep -q "<CommunityApplications>" "$ROOT/ca_profile.xml" || { echo "FAIL: ca_profile.xml missing <CommunityApplications> root" >&2; exit 1; }
+grep -q "<Profile>" "$ROOT/ca_profile.xml" || { echo "FAIL: ca_profile.xml missing <Profile>" >&2; exit 1; }
+grep -q "<PluginURL>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/dist/unraid-lucky.plg</PluginURL>" "$ROOT/plugins/unraid-lucky.xml" || { echo "FAIL: plugins/unraid-lucky.xml PluginURL mismatch" >&2; exit 1; }
+grep -q "<Support>" "$ROOT/plugins/unraid-lucky.xml" || { echo "FAIL: plugins/unraid-lucky.xml missing <Support>" >&2; exit 1; }
 
 grep -q "MIT License" "$ROOT/LICENSE" || { echo "FAIL: LICENSE missing MIT header" >&2; exit 1; }
 grep -q "gdy666/lucky" "$ROOT/LICENSE" || { echo "FAIL: LICENSE missing upstream attribution" >&2; exit 1; }

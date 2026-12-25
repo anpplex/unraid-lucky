@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Icon>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/assets/unraid-lucky.png</Icon>
+  <Profile>
+    Independent developer and Unraid user maintaining lightweight, transparent native plugins and self-hosted networking tools under the APEX handle. Bug reports and feature requests are welcome on GitHub Issues.
+  </Profile>
+  <WebPage>https://github.com/anpplex/unraid-lucky</WebPage>
+</CommunityApplications>

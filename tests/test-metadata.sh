@@ -25,7 +25,7 @@ grep -q "<PluginURL>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/
 grep -q "<Support>" "$ROOT/plugins/unraid-lucky.xml" || { echo "FAIL: plugins/unraid-lucky.xml missing <Support>" >&2; exit 1; }
 
 grep -q "MIT License" "$ROOT/LICENSE" || { echo "FAIL: LICENSE missing MIT header" >&2; exit 1; }
-grep -q "gdy666/lucky" "$ROOT/LICENSE" || { echo "FAIL: LICENSE missing upstream attribution" >&2; exit 1; }
+grep -q "gdy666/lucky" "$ROOT/README.md" || { echo "FAIL: README.md missing upstream attribution" >&2; exit 1; }
 
 VER="$(tr -d '[:space:]' < "$ROOT/VERSION")"
 [[ "$VER" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]] || { echo "FAIL: invalid VERSION '$VER'" >&2; exit 1; }

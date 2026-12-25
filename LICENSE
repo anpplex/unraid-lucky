@@ -19,12 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-Party / Upstream Binary Notice:
-This repository only open-sources the Unraid plugin packaging, control scripts,
-and WebGUI integration layer. It does NOT bundle or claim ownership over the
-upstream Lucky / Wanji (万吉) binaries from https://github.com/gdy666/lucky,
-which are downloaded on demand at runtime and remain subject to their upstream
-author's terms and notice (https://66666.host/lucky-notice/).

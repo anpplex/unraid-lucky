@@ -1,0 +1,666 @@
+Menu="NetworkServices"
+Title="Lucky"
+Icon="unraid-lucky.png"
+Type="php"
+Markdown="false"
+---
+<?php
+$rootPrefix = getenv('LUCKY_ROOT_PREFIX');
+$rootPrefix = ($rootPrefix !== false) ? rtrim($rootPrefix, '/') : '';
+
+$csrfToken = '';
+global $var;
+if (isset($var) && is_array($var) && !empty($var['csrf_token'])) {
+  $csrfToken = (string)$var['csrf_token'];
+} else {
+  $varIniPath = $rootPrefix . '/var/local/emhttp/var.ini';
+  if (is_readable($varIniPath)) {
+    foreach (@file($varIniPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+      $line = trim($line);
+      if (strpos($line, 'csrf_token=') === 0) {
+        $csrfToken = trim(substr($line, strlen('csrf_token=')), " \t\"'");
+        break;
+      }
+    }
+  }
+}
+
+$cfgFile = $rootPrefix . '/boot/config/plugins/unraid-lucky/unraid-lucky.cfg';
+$defaults = [
+  'ENABLED' => 'yes',
+  'DATA_DIR' => 'auto',
+  'VARIANT' => 'lucky',
+  'CHANNEL' => 'stable',
+  'WEB_PORT' => '16601',
+  'SAFE_URL' => '',
+  'UPDATE_SCHEDULE' => 'off',
+  'AUTO_RESTART_AFTER_UPDATE' => 'yes',
+  'EXTRA_ARGS' => '',
+];
+$cfg = $defaults;
+if (is_readable($cfgFile)) {
+  foreach (@file($cfgFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+    $line = trim($line);
+    if ($line === '' || $line[0] === '#' || strpos($line, '=') === false) {
+      continue;
+    }
+    [$k, $v] = explode('=', $line, 2);
+    $k = trim($k);
+    $v = trim($v);
+    if (strlen($v) >= 2 && $v[0] === '"' && substr($v, -1) === '"') {
+      $v = stripcslashes(substr($v, 1, -1));
+    }
+    if ( array_key_exists($k, $cfg) ) {
+      $cfg[$k] = $v;
+    }
+  }
+}
+
+$dataDirIsAuto = ($cfg['DATA_DIR'] === '' || $cfg['DATA_DIR'] === 'auto');
+$customDataDir = $dataDirIsAuto ? '/mnt/user/appdata/unraid-lucky' : $cfg['DATA_DIR'];
+$lkH = static fn($s): string => htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
+?>
+<style>
+#lucky-app{max-width:1180px;margin:0 auto 32px;color:inherit}
+#lucky-app *{box-sizing:border-box}
+.lk-wrap{display:grid;gap:14px;margin-top:14px}
+.lk-top{display:grid;gap:14px;padding:18px 20px;border:1px solid rgba(127,127,127,.22);border-radius:8px;background:linear-gradient(180deg,rgba(127,127,127,.06),rgba(127,127,127,.025))}
+.lk-topline{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;flex-wrap:wrap}
+.lk-brand{display:flex;gap:13px;align-items:center;min-width:0}
+.lk-mark{display:grid;place-items:center;width:44px;height:44px;border-radius:10px;background:rgba(127,127,127,.1);overflow:hidden;flex:0 0 auto}
+.lk-mark img{display:block;width:44px;height:44px;object-fit:cover}
+.lk-brand h2{margin:0;font-size:22px;line-height:1.15;letter-spacing:0}
+.lk-brand p{margin:4px 0 0;opacity:.74;line-height:1.38}
+.lk-statusbar{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center}
+.lk-chip{display:inline-flex;align-items:center;gap:7px;min-height:30px;padding:5px 11px;border-radius:999px;background:rgba(127,127,127,.13);font-weight:700;white-space:nowrap}
+.lk-chip::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.lk-ok{color:#2e9e50}.lk-warn{color:#d18200}.lk-bad{color:#c33}.lk-off{color:#777}
+.lk-divider{width:1px;height:24px;background:rgba(127,127,127,.22)}
+.lk-overview{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;row-gap:8px;border-top:1px solid rgba(127,127,127,.16);padding-top:13px}
+.lk-line{display:grid;grid-template-columns:110px minmax(0,1fr);gap:10px;align-items:start;min-height:24px}
+.lk-line span{opacity:.66}
+.lk-line strong,.lk-line code{overflow-wrap:anywhere;line-height:1.36}
+.lk-grid-2{display:grid;grid-template-columns:minmax(0,.92fr) minmax(380px,1.08fr);gap:14px;align-items:start}
+.lk-panel{border:1px solid rgba(127,127,127,.22);border-radius:8px;background:rgba(127,127,127,.03);overflow:hidden}
+.lk-panel>header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 16px;border-bottom:1px solid rgba(127,127,127,.16);flex-wrap:wrap}
+.lk-panel h3{margin:0;font-size:15px;letter-spacing:0}
+.lk-body{padding:16px}
+.lk-next{display:grid;gap:10px;padding:14px;border-radius:8px;border:1px solid rgba(127,127,127,.18);background:rgba(127,127,127,.04)}
+.lk-next-title{font-size:16px;font-weight:800;line-height:1.25}
+.lk-next-copy{opacity:.78;line-height:1.45}
+.lk-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lk-btn{display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:8px 14px;border:1px solid #e95420;border-radius:6px;background:transparent;color:#e95420;text-decoration:none;font-weight:700;line-height:1.2;cursor:pointer}
+.lk-btn:hover{background:#e95420;color:#fff;text-decoration:none}
+.lk-primary{background:#e95420;color:#fff}
+.lk-primary:hover{background:#cf4515;border-color:#cf4515}
+.lk-ghost{border-color:rgba(127,127,127,.38);color:inherit}
+.lk-ghost:hover{border-color:#e95420;background:rgba(233,84,32,.1);color:inherit}
+.lk-danger{border-color:rgba(204,51,51,.55);color:#c33}
+.lk-danger:hover{background:#c33;border-color:#c33;color:#fff}
+.lk-mini-btn{display:inline-flex;align-items:center;justify-content:center;min-height:28px;padding:5px 10px;border:1px solid rgba(127,127,127,.38);border-radius:5px;background:transparent;color:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.lk-mini-btn:hover{border-color:#e95420;background:rgba(233,84,32,.1)}
+.lk-mini-btn.lk-active{border-color:#e95420;background:rgba(233,84,32,.14);color:#e95420}
+.lk-btn:disabled,.lk-mini-btn:disabled{opacity:.44;cursor:not-allowed}
+.lk-notice{margin-top:12px;padding:11px 13px;border-radius:6px;border-left:3px solid #e95420;background:rgba(233,84,32,.07);line-height:1.45;font-size:13px}
+.lk-output{margin-top:12px;padding:9px 11px;min-height:36px;max-height:110px;overflow:auto;border-radius:6px;background:rgba(127,127,127,.09);white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+.lk-form{display:grid;gap:12px}
+.lk-row-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.lk-field label{display:block;margin-bottom:5px;font-weight:700}
+.lk-field input,.lk-field select{width:100%;min-height:36px;border-radius:5px;padding:4px 8px}
+.lk-field small{display:block;margin-top:5px;opacity:.68;line-height:1.36}
+.lk-advanced{border-top:1px solid rgba(127,127,127,.16);padding-top:10px}
+.lk-advanced summary{cursor:pointer;font-weight:700}
+.lk-rescue-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.lk-backups{margin-top:14px;padding-top:12px;border-top:1px solid rgba(127,127,127,.16)}
+.lk-backup-list{margin:8px 0 0;padding-left:18px;max-height:140px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55}
+#lk-log{margin:0;height:360px;overflow:auto;padding:12px;border-radius:7px;background:rgba(127,127,127,.08);color:inherit;border:1px solid rgba(127,127,127,.24);white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.45}
+dialog#lk-dialog{max-width:440px;width:calc(100% - 32px);padding:0;border:1px solid rgba(127,127,127,.32);border-radius:10px;background:Canvas;color:CanvasText;box-shadow:0 18px 48px rgba(0,0,0,.36)}
+dialog#lk-dialog:modal{overscroll-behavior:contain}
+dialog#lk-dialog::backdrop{overflow:hidden;overscroll-behavior:contain;background:rgba(0,0,0,.48)}
+.lk-dlg-body{padding:18px 20px;display:grid;gap:12px}
+.lk-dlg-body h1{margin:0;font-size:17px;line-height:1.3}
+.lk-dlg-body p{margin:0;opacity:.82;line-height:1.45}
+.lk-dlg-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:6px}
+@media(max-width:1080px){.lk-grid-2{grid-template-columns:1fr}}
+@media(max-width:740px){.lk-topline{flex-direction:column}.lk-statusbar{justify-content:flex-start}.lk-overview,.lk-row-2,.lk-rescue-grid{grid-template-columns:1fr}}
+</style>
+
+<div id="lucky-app" class="lk-wrap">
+  <section class="lk-top">
+    <div class="lk-topline">
+      <div class="lk-brand">
+        <div class="lk-mark"><img src="/plugins/unraid-lucky/unraid-lucky.png" alt="Lucky"></div>
+        <div>
+          <h2>Lucky</h2>
+          <p>Lucky / 万吉 (Wanji) 一体化网络工具箱，面向 Unraid 的轻量自动化管理。作者 APEX。</p>
+        </div>
+      </div>
+      <div class="lk-statusbar">
+        <span id="lk-chip-service" class="lk-chip lk-off">检测服务中</span>
+        <span id="lk-chip-backend" class="lk-chip lk-off">检测端口中</span>
+        <span id="lk-chip-core" class="lk-chip lk-off">检测核心中</span>
+        <span class="lk-divider"></span>
+        <button type="button" class="lk-mini-btn" data-action="check_update">检查更新</button>
+        <button type="button" class="lk-mini-btn" data-action="install_core">安装/更新核心</button>
+        <button type="button" class="lk-mini-btn" data-action="backup">备份配置</button>
+        <button type="button" id="lk-import-legacy" class="lk-mini-btn" data-action="import_legacy" style="display:none">导入旧版配置</button>
+      </div>
+    </div>
+    <div class="lk-overview">
+      <div class="lk-line"><span>持久化目录</span><strong id="lk-data-dir">-</strong></div>
+      <div class="lk-line"><span>目录策略</span><strong id="lk-data-mode">-</strong></div>
+      <div class="lk-line"><span>当前核心</span><strong id="lk-core-detail">-</strong></div>
+      <div class="lk-line"><span>管理后台</span><code id="lk-web-url">-</code></div>
+      <div class="lk-line"><span>进程 PID</span><strong id="lk-pid">-</strong></div>
+      <div class="lk-line"><span>配置路径</span><code id="lk-config-dir">-</code></div>
+      <div class="lk-line"><span>配置快照</span><strong id="lk-latest-backup">-</strong></div>
+      <div class="lk-line"><span>运行日志</span><code id="lk-log-path">-</code></div>
+    </div>
+  </section>
+
+  <div class="lk-grid-2">
+    <section class="lk-panel">
+      <header>
+        <h3>运行向导与服务控制</h3>
+        <button type="button" id="lk-refresh" class="lk-mini-btn">刷新状态</button>
+      </header>
+      <div class="lk-body">
+        <div class="lk-next">
+          <div id="lk-next-title" class="lk-next-title">正在读取状态...</div>
+          <div id="lk-next-copy" class="lk-next-copy">正在同步 Lucky 核心、持久化目录与后台端口状态。</div>
+          <div class="lk-actions">
+            <button type="button" id="lk-primary-btn" class="lk-btn lk-primary" data-action="repair">准备并启动环境</button>
+            <button type="button" id="lk-start" class="lk-btn lk-ghost" data-action="start">启动</button>
+            <button type="button" id="lk-stop" class="lk-btn lk-ghost" data-action="stop">停止</button>
+            <button type="button" id="lk-restart" class="lk-btn lk-ghost" data-action="restart">重启</button>
+          </div>
+        </div>
+        <div class="lk-notice">
+          <strong>首次登录与安全提示：</strong>默认管理端口 <code>16601</code>，初始账号与密码均为 <code>666</code>。首次登录后请立即修改默认密码并设置安全入口；设置安全入口后可在右侧填入「安全入口备注」，以便从本页一键直达。
+        </div>
+        <div id="lk-output" class="lk-output">就绪</div>
+      </div>
+    </section>
+
+    <section class="lk-panel">
+      <header>
+        <h3>核心变体与运行配置</h3>
+      </header>
+      <div class="lk-body">
+        <form id="lk-form" class="lk-form">
+          <div class="lk-row-2">
+            <div class="lk-field">
+              <label for="lk-variant">核心构建变体</label>
+              <select id="lk-variant" name="VARIANT">
+                <option value="lucky" <?= $cfg['VARIANT'] === 'lucky' ? 'selected' : '' ?>>标准版 Lucky（推荐 · 轻量均衡）</option>
+                <option value="wanji" <?= $cfg['VARIANT'] === 'wanji' ? 'selected' : '' ?>>万吉 Wanji（全模块 · 含 WAF/FRP/Rclone/FileBrowser）</option>
+              </select>
+              <small>同版本下标准版与万吉配置完全通用，可随时无缝切换。</small>
+            </div>
+            <div class="lk-field">
+              <label for="lk-channel">上游版本通道</label>
+              <select id="lk-channel" name="CHANNEL">
+                <option value="stable" <?= $cfg['CHANNEL'] === 'stable' ? 'selected' : '' ?>>正式版 Stable（推荐）</option>
+                <option value="beta" <?= $cfg['CHANNEL'] === 'beta' ? 'selected' : '' ?>>预览版 Beta（含最新特性模块）</option>
+              </select>
+              <small>自动优先走官方高速源并进行 SHA-256 校验。</small>
+            </div>
+          </div>
+
+          <div class="lk-row-2">
+            <div class="lk-field">
+              <label for="lk-enabled">随阵列自动启动</label>
+              <select id="lk-enabled" name="ENABLED">
+                <option value="yes" <?= $cfg['ENABLED'] === 'yes' ? 'selected' : '' ?>>启用（阵列就绪自动拉起，停阵列自动优雅退出）</option>
+                <option value="no" <?= $cfg['ENABLED'] === 'no' ? 'selected' : '' ?>>停用（仅手动启动）</option>
+              </select>
+            </div>
+            <div class="lk-field">
+              <label for="lk-schedule">核心自动更新计划</label>
+              <select id="lk-schedule" name="UPDATE_SCHEDULE">
+                <option value="off" <?= $cfg['UPDATE_SCHEDULE'] === 'off' ? 'selected' : '' ?>>关闭自动更新</option>
+                <option value="daily" <?= $cfg['UPDATE_SCHEDULE'] === 'daily' ? 'selected' : '' ?>>每天凌晨自动检查更新</option>
+                <option value="weekly" <?= $cfg['UPDATE_SCHEDULE'] === 'weekly' ? 'selected' : '' ?>>每周一凌晨自动检查更新</option>
+                <option value="monthly" <?= $cfg['UPDATE_SCHEDULE'] === 'monthly' ? 'selected' : '' ?>>每月 1 日凌晨自动检查更新</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="lk-row-2">
+            <div class="lk-field">
+              <label for="lk-port">Web 后台端口（提示与探针）</label>
+              <input id="lk-port" type="number" min="1" max="65535" name="WEB_PORT" value="<?= $lkH($cfg['WEB_PORT']) ?>">
+              <small>如需直接改写 Lucky 实际监听端口，可使用左下角自救工具箱「实时修改 HTTP 端口」。</small>
+            </div>
+            <div class="lk-field">
+              <label for="lk-safe-url">安全入口路径备注（可选）</label>
+              <input id="lk-safe-url" type="text" name="SAFE_URL" placeholder="/myadmin" value="<?= $lkH($cfg['SAFE_URL']) ?>">
+              <small>仅用于拼接「打开 Lucky 后台」快捷链接，避免启用安全入口后访问根路径 404。</small>
+            </div>
+          </div>
+
+          <div class="lk-row-2">
+            <div class="lk-field">
+              <label for="lk-dir-mode">持久化目录策略</label>
+              <select id="lk-dir-mode">
+                <option value="auto" <?= $dataDirIsAuto ? 'selected' : '' ?>>自动选择 appdata（推荐 · 保护引导 U 盘）</option>
+                <option value="custom" <?= !$dataDirIsAuto ? 'selected' : '' ?>>自定义持久化目录</option>
+              </select>
+            </div>
+            <div class="lk-field">
+              <label for="lk-custom-dir">目录路径</label>
+              <input id="lk-custom-dir" type="text" value="<?= $lkH($customDataDir) ?>" <?= $dataDirIsAuto ? 'disabled' : '' ?>>
+              <input id="lk-data-dir-hidden" type="hidden" name="DATA_DIR" value="<?= $lkH($cfg['DATA_DIR']) ?>">
+            </div>
+          </div>
+
+          <details class="lk-advanced">
+            <summary>高级选项</summary>
+            <div class="lk-row-2" style="margin-top:10px">
+              <div class="lk-field">
+                <label for="lk-auto-restart">更新核心后自动重启</label>
+                <select id="lk-auto-restart" name="AUTO_RESTART_AFTER_UPDATE">
+                  <option value="yes" <?= $cfg['AUTO_RESTART_AFTER_UPDATE'] === 'yes' ? 'selected' : '' ?>>是（新核心异常时自动回滚）</option>
+                  <option value="no" <?= $cfg['AUTO_RESTART_AFTER_UPDATE'] === 'no' ? 'selected' : '' ?>>否（下次手动重启生效）</option>
+                </select>
+              </div>
+              <div class="lk-field">
+                <label for="lk-extra-args">额外启动参数</label>
+                <input id="lk-extra-args" type="text" name="EXTRA_ARGS" placeholder="留空即可，已自动传入 -cd" value="<?= $lkH($cfg['EXTRA_ARGS']) ?>">
+              </div>
+            </div>
+          </details>
+
+          <div class="lk-actions" style="justify-content:flex-end;padding-top:4px">
+            <button type="submit" class="lk-btn lk-primary">保存并应用配置</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <div class="lk-grid-2">
+    <section class="lk-panel">
+      <header>
+        <h3>紧急自救工具箱（免 SSH 官方实时恢复）</h3>
+      </header>
+      <div class="lk-body">
+        <p style="margin:0 0 12px;opacity:.76;line-height:1.45">忘记密码、安全入口、2FA 异常或登录锁定被拦在门外时，可直接调用官方 <code>-r*</code> 自救指令实时生效，<strong>不会影响</strong>已配置的 DDNS、反代与端口转发规则。</p>
+        <div class="lk-rescue-grid">
+          <button type="button" class="lk-btn lk-ghost" data-rescue="unlock" data-title="解除登录失败锁定" data-desc="立即执行 lucky -rUnlock 解除登录错误次数锁定，无需重启服务。">解除登录锁定</button>
+          <button type="button" class="lk-btn lk-ghost" data-rescue="set-http-port" data-title="实时修改后台 HTTP 端口" data-desc="执行 lucky -rSetHttpAdminPort 实时切换管理后台 HTTP 监听端口，并同步插件配置。">修改后台 HTTP 端口</button>
+          <button type="button" class="lk-btn lk-danger" data-rescue="reset-user" data-title="重置登录账号与密码" data-desc="将 Lucky 管理后台登录账号与密码重置为默认的 666 / 666，重置后请尽快登录修改！">重置账号密码为 666</button>
+          <button type="button" class="lk-btn lk-danger" data-rescue="cancel-safe-url" data-title="取消安全入口限制" data-desc="执行 lucky -rCancelSafeURL 清空后台安全入口路径限制，并同步清除本页安全入口备注。">取消安全入口</button>
+          <button type="button" class="lk-btn lk-danger" data-rescue="disable-2fa" data-title="禁用 2FA 两步验证" data-desc="执行 lucky -rDisable2FA 实时关闭后台 2FA 验证。">关闭 2FA 验证</button>
+          <button type="button" class="lk-btn lk-ghost" data-rescue="allow-internet" data-title="开启后台外网访问" data-desc="执行 lucky -rSetAllowInternetaccess true 允许从非局域网访问管理后台（调试完成后建议关闭）。">允许外网访问后台</button>
+          <button type="button" class="lk-btn lk-ghost" data-rescue="deny-internet" data-title="关闭后台外网访问" data-desc="执行 lucky -rSetAllowInternetaccess false 仅允许内网访问 Lucky 管理后台（推荐默认）。">关闭外网访问后台</button>
+        </div>
+
+        <div class="lk-backups">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong>配置自动快照（最近 10 份）</strong>
+            <code id="lk-backup-dir" style="opacity:.68;font-size:12px">-</code>
+          </div>
+          <ul id="lk-backup-list" class="lk-backup-list">
+            <li>暂无快照</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="lk-panel">
+      <header>
+        <h3>实时日志诊断工作台</h3>
+        <div class="lk-actions">
+          <button type="button" class="lk-mini-btn lk-active" data-log-tab="service">Lucky 服务日志</button>
+          <button type="button" class="lk-mini-btn" data-log-tab="ctl">插件控制日志</button>
+          <button type="button" id="lk-refresh-log" class="lk-mini-btn">刷新</button>
+          <button type="button" class="lk-mini-btn" data-action="clear_logs">清空</button>
+        </div>
+      </header>
+      <div class="lk-body">
+        <pre id="lk-log">正在加载日志...</pre>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="lk-dialog" aria-labelledby="lk-dialog-title">
+    <form method="dialog" class="lk-dlg-body">
+      <h1 id="lk-dialog-title">确认执行操作</h1>
+      <p id="lk-dialog-desc"></p>
+      <div id="lk-dialog-port-wrap" class="lk-field" style="display:none">
+        <label for="lk-dialog-port">新的 HTTP 管理端口（1 - 65535）</label>
+        <input id="lk-dialog-port" type="number" min="1" max="65535" value="16601">
+      </div>
+      <div class="lk-dlg-actions">
+        <button type="submit" value="cancel" class="lk-btn lk-ghost" autofocus>取消</button>
+        <button type="submit" value="confirm" class="lk-btn lk-primary">确认执行</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+
+<script>
+(() => {
+  const apiUrl = '/plugins/unraid-lucky/include/Action.php';
+  const csrfToken = <?= json_encode($csrfToken) ?>;
+  const form = document.getElementById('lk-form');
+  const output = document.getElementById('lk-output');
+  const primaryBtn = document.getElementById('lk-primary-btn');
+  const dirMode = document.getElementById('lk-dir-mode');
+  const customDir = document.getElementById('lk-custom-dir');
+  const hiddenDir = document.getElementById('lk-data-dir-hidden');
+  const dialog = document.getElementById('lk-dialog');
+  const dialogTitle = document.getElementById('lk-dialog-title');
+  const dialogDesc = document.getElementById('lk-dialog-desc');
+  const dialogPortWrap = document.getElementById('lk-dialog-port-wrap');
+  const dialogPortInput = document.getElementById('lk-dialog-port');
+
+  let lastState = {};
+  let activeLogTab = 'service';
+  let pendingRescueOp = '';
+
+  function syncDataDirField() {
+    if (dirMode.value === 'auto') {
+      customDir.disabled = true;
+      hiddenDir.value = 'auto';
+    } else {
+      customDir.disabled = false;
+      hiddenDir.value = customDir.value.trim() || '/mnt/user/appdata/unraid-lucky';
+    }
+  }
+
+  async function postApi(payload) {
+    const body = new URLSearchParams({...payload, csrf_token: csrfToken});
+    const res = await fetch(apiUrl, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'},
+      body
+    });
+    const text = await res.text();
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error(text.slice(0, 240) || ('HTTP ' + res.status));
+    }
+    if (!parsed.ok) {
+      if (parsed.data) renderState(parsed.data);
+      throw new Error(parsed.message || '请求失败');
+    }
+    return parsed;
+  }
+
+  function setChip(id, label, cls) {
+    const el = document.getElementById(id);
+    el.textContent = label;
+    el.className = 'lk-chip ' + cls;
+  }
+
+  function computeWebUrl(data) {
+    const port = data.web_port || '16601';
+    const safe = data.safe_url || '';
+    const host = window.location.hostname || '';
+    if (host) {
+      const bracketed = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+      return `http://${bracketed}:${port}${safe}`;
+    }
+    return data.web_url || `http://127.0.0.1:${port}${safe}`;
+  }
+
+  function variantText(v) {
+    if (v === 'wanji') return '万吉 Wanji';
+    if (v === 'lucky') return '标准版 Lucky';
+    return '未安装';
+  }
+
+  function renderLogBox() {
+    const box = document.getElementById('lk-log');
+    const content = activeLogTab === 'ctl' ? (lastState.ctl_log_tail || '') : (lastState.service_log_tail || '');
+    box.textContent = content || '暂无日志记录。';
+  }
+
+  function renderNextAction(data) {
+    const action = data.next_action || 'repair';
+    primaryBtn.dataset.action = action;
+    const title = document.getElementById('lk-next-title');
+    const copy = document.getElementById('lk-next-copy');
+
+    if (action === 'open') {
+      primaryBtn.textContent = '打开 Lucky 后台';
+      title.textContent = 'Lucky 已就绪并正在运行';
+      copy.textContent = '核心与管理端口响应正常，点击下方主按钮直达 Lucky Web 控制台。';
+      return;
+    }
+    if (action === 'start') {
+      primaryBtn.textContent = '启动 Lucky 服务';
+      title.textContent = '核心已就绪，服务当前已停止';
+      copy.textContent = '可直接点击启动服务，或在右侧调整变体与自启策略后保存。';
+      return;
+    }
+    if (action === 'restart') {
+      primaryBtn.textContent = '重启 Lucky 服务';
+      title.textContent = '进程运行中，但管理端口暂未响应';
+      copy.textContent = '若您在 Lucky 后台修改过 HTTP 管理端口，请在右侧同步更新「Web 后台端口」以便探针准确检测。';
+      return;
+    }
+    primaryBtn.textContent = '下载核心并启动';
+    title.textContent = '需要准备或切换上游核心';
+    copy.textContent = '插件将自动选择 appdata 持久化目录，从官方源拉取所选变体核心并完成 SHA-256 校验与启动。';
+  }
+
+  function renderState(data) {
+    lastState = data || {};
+    const running = data.running === 'yes';
+    const backend = data.backend === 'yes';
+    const coreInstalled = data.core_installed === 'yes';
+
+    setChip('lk-chip-service', running ? '服务运行中' : '服务已停止', running ? 'lk-ok' : 'lk-off');
+    setChip('lk-chip-backend', backend ? '管理端口已就绪' : (running ? '端口未响应' : '端口未监听'), backend ? 'lk-ok' : (running ? 'lk-warn' : 'lk-off'));
+    if (coreInstalled) {
+      const mismatch = data.core_variant && data.variant && data.core_variant !== data.variant;
+      setChip(
+        'lk-chip-core',
+        `${variantText(data.core_variant)} v${data.core_version || '-'}${mismatch ? '（待切换）' : ''}`,
+        mismatch ? 'lk-warn' : 'lk-ok'
+      );
+    } else {
+      setChip('lk-chip-core', '核心未安装', 'lk-bad');
+    }
+
+    document.getElementById('lk-data-dir').textContent = data.data_dir || '-';
+    document.getElementById('lk-data-mode').textContent = data.data_mode ? `${dirMode.value === 'auto' ? '自动' : '自定义'} · ${data.data_mode}` : '-';
+    document.getElementById('lk-core-detail').textContent = coreInstalled
+      ? `${variantText(data.core_variant)} v${data.core_version} (${data.core_size || '-'})`
+      : '未安装';
+    document.getElementById('lk-web-url').textContent = computeWebUrl(data);
+    document.getElementById('lk-pid').textContent = data.pid || '-';
+    document.getElementById('lk-config-dir').textContent = data.config_dir || '-';
+    document.getElementById('lk-latest-backup').textContent = data.latest_backup && data.latest_backup !== '-'
+      ? `${data.latest_backup}（共 ${data.backup_count || 0} 份）`
+      : '暂无快照';
+    document.getElementById('lk-log-path').textContent = data.log_file || '-';
+    document.getElementById('lk-backup-dir').textContent = data.backup_dir || '-';
+
+    const legacyBtn = document.getElementById('lk-import-legacy');
+    legacyBtn.style.display = data.legacy_dir_detected === 'yes' ? '' : 'none';
+
+    document.getElementById('lk-start').disabled = running || !coreInstalled;
+    document.getElementById('lk-stop').disabled = !running;
+    document.getElementById('lk-restart').disabled = !coreInstalled;
+
+    const ul = document.getElementById('lk-backup-list');
+    ul.innerHTML = '';
+    const backups = Array.isArray(data.backups) ? data.backups : [];
+    if (backups.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = '暂无配置快照（更新核心或点击顶部「备份配置」时自动生成）';
+      ul.appendChild(li);
+    } else {
+      backups.forEach((name) => {
+        const li = document.createElement('li');
+        li.textContent = name;
+        ul.appendChild(li);
+      });
+    }
+
+    renderNextAction(data);
+    renderLogBox();
+  }
+
+  async function refreshStatus() {
+    try {
+      const res = await postApi({action: 'status'});
+      renderState(res.data || {});
+    } catch (err) {
+      output.textContent = '状态读取失败：' + err.message;
+    }
+  }
+
+  async function executeAction(action, btn) {
+    if (action === 'open') {
+      window.open(computeWebUrl(lastState), '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (btn) btn.disabled = true;
+    output.textContent = '正在执行：' + (btn ? btn.textContent.trim() : action) + ' ...';
+    try {
+      const res = await postApi({action});
+      output.textContent = res.message || '执行完成';
+      if (res.data) renderState(res.data);
+    } catch (err) {
+      output.textContent = '执行失败：' + err.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function formPayload(extra = {}) {
+    syncDataDirField();
+    const fd = new FormData(form);
+    const out = {...extra};
+    for (const [k, v] of fd.entries()) {
+      out[k] = String(v);
+    }
+    return out;
+  }
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const submitBtn = ev.submitter;
+    if (submitBtn) submitBtn.disabled = true;
+    const selectedVariant = document.getElementById('lk-variant').value;
+    const needSwitchCore = lastState.core_installed === 'yes' && lastState.core_variant && lastState.core_variant !== selectedVariant;
+    output.textContent = needSwitchCore ? '正在保存配置并切换核心构建变体...' : '正在保存并应用配置...';
+    try {
+      const res = await postApi(formPayload({
+        action: 'save_apply',
+        switch_core: needSwitchCore ? 'yes' : 'no'
+      }));
+      output.textContent = res.message || '配置已保存';
+      if (res.data) renderState(res.data);
+      if (res.data && res.data.web_port) {
+        document.getElementById('lk-port').value = res.data.web_port;
+      }
+      if (res.data && typeof res.data.safe_url === 'string') {
+        document.getElementById('lk-safe-url').value = res.data.safe_url;
+      }
+    } catch (err) {
+      output.textContent = '保存失败：' + err.message;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  primaryBtn.addEventListener('click', async () => {
+    const action = primaryBtn.dataset.action || 'repair';
+    if (action === 'open') {
+      window.open(computeWebUrl(lastState), '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (action === 'repair') {
+      primaryBtn.disabled = true;
+      output.textContent = '正在保存配置、下载校验核心并启动 Lucky...';
+      try {
+        const res = await postApi(formPayload({action: 'save_apply', auto_bootstrap: 'yes'}));
+        output.textContent = res.message || '环境准备完成';
+        if (res.data) renderState(res.data);
+      } catch (err) {
+        output.textContent = '环境准备失败：' + err.message;
+      } finally {
+        primaryBtn.disabled = false;
+      }
+      return;
+    }
+    await executeAction(action, primaryBtn);
+  });
+
+  document.querySelectorAll('[data-action]').forEach((btn) => {
+    if (btn === primaryBtn) return;
+    btn.addEventListener('click', () => executeAction(btn.dataset.action, btn));
+  });
+
+  document.querySelectorAll('[data-rescue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pendingRescueOp = btn.dataset.rescue || '';
+      dialogTitle.textContent = btn.dataset.title || '确认紧急自救操作';
+      dialogDesc.textContent = btn.dataset.desc || '';
+      if (pendingRescueOp === 'set-http-port') {
+        dialogPortWrap.style.display = '';
+        dialogPortInput.value = lastState.web_port || document.getElementById('lk-port').value || '16601';
+      } else {
+        dialogPortWrap.style.display = 'none';
+      }
+      dialog.returnValue = '';
+      dialog.showModal();
+    });
+  });
+
+  dialog.addEventListener('close', async () => {
+    const choice = dialog.returnValue;
+    dialog.returnValue = '';
+    if (choice !== 'confirm' || !pendingRescueOp) {
+      pendingRescueOp = '';
+      return;
+    }
+    const op = pendingRescueOp;
+    pendingRescueOp = '';
+    const payload = {action: 'rescue', rescue_op: op};
+    if (op === 'set-http-port') {
+      payload.rescue_arg = dialogPortInput.value.trim();
+    }
+    output.textContent = '正在执行紧急自救指令：' + op + ' ...';
+    try {
+      const res = await postApi(payload);
+      output.textContent = res.message || '自救指令已生效';
+      if (res.data) {
+        renderState(res.data);
+        if (op === 'cancel-safe-url') {
+          document.getElementById('lk-safe-url').value = '';
+        }
+        if (op === 'set-http-port' && res.data.web_port) {
+          document.getElementById('lk-port').value = res.data.web_port;
+        }
+      }
+    } catch (err) {
+      output.textContent = '自救指令失败：' + err.message;
+    }
+  });
+
+  document.querySelectorAll('[data-log-tab]').forEach((tabBtn) => {
+    tabBtn.addEventListener('click', () => {
+      activeLogTab = tabBtn.dataset.logTab || 'service';
+      document.querySelectorAll('[data-log-tab]').forEach((b) => b.classList.toggle('lk-active', b === tabBtn));
+      renderLogBox();
+    });
+  });
+
+  document.getElementById('lk-refresh').addEventListener('click', refreshStatus);
+  document.getElementById('lk-refresh-log').addEventListener('click', refreshStatus);
+  dirMode.addEventListener('change', syncDataDirField);
+  customDir.addEventListener('input', syncDataDirField);
+
+  syncDataDirField();
+  refreshStatus();
+})();
+</script>

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PREFIX="${LUCKY_ROOT_PREFIX:-}"
+CTL="${PREFIX}/usr/local/emhttp/plugins/unraid-lucky/scripts/luckyctl"
+
+case "${1:-status}" in
+  start|stop|restart|status|logs)
+    shift_arg="${1:-status}"
+    shift || true
+    exec "${CTL}" "${shift_arg}" "$@"
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status|logs}" >&2
+    exit 1
+    ;;
+esac

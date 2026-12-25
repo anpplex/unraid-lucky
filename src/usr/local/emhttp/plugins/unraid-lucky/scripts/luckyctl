@@ -1,0 +1,1005 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+PREFIX="${LUCKY_ROOT_PREFIX:-}"
+PLUGIN="unraid-lucky"
+PLUGIN_DIR="${PREFIX}/usr/local/emhttp/plugins/${PLUGIN}"
+BOOT_DIR="${PREFIX}/boot/config/plugins/${PLUGIN}"
+LEGACY_LUCKYCONF="${PREFIX}/boot/config/plugins/lucky/luckyconf"
+CFG_FILE="${BOOT_DIR}/${PLUGIN}.cfg"
+DEFAULT_CFG="${PLUGIN_DIR}/default/${PLUGIN}.cfg"
+RUNTIME_BIN="${PREFIX}/usr/local/sbin/lucky-unraid"
+PUBLIC_SYMLINK="${PREFIX}/usr/local/sbin/lucky"
+RUN_DIR="${PREFIX}/var/run/${PLUGIN}"
+FALLBACK_LOG_DIR="${PREFIX}/var/log/${PLUGIN}"
+PID_FILE="${RUN_DIR}/lucky.pid"
+CRON_FILE="${PREFIX}/etc/cron.d/${PLUGIN}"
+
+DEFAULT_MIRRORS="https://release.66666.host https://lucky666.cn/release"
+MIRRORS_LIST="${LUCKY_MIRRORS:-${DEFAULT_MIRRORS}}"
+GITHUB_API_URL="${LUCKY_GITHUB_API:-https://api.github.com/repos/gdy666/lucky/releases/latest}"
+GITHUB_DL_BASE="${LUCKY_GITHUB_DL_BASE:-https://github.com/gdy666/lucky/releases/download}"
+
+mkdir -p "${BOOT_DIR}" "${RUN_DIR}" "${FALLBACK_LOG_DIR}" "$(dirname "${RUNTIME_BIN}")" 2>/dev/null || true
+
+if [[ ! -f "${CFG_FILE}" && -f "${DEFAULT_CFG}" ]]; then
+  cp "${DEFAULT_CFG}" "${CFG_FILE}"
+fi
+
+load_cfg() {
+  ENABLED="yes"
+  DATA_DIR="auto"
+  VARIANT="lucky"
+  CHANNEL="stable"
+  WEB_PORT="16601"
+  SAFE_URL=""
+  UPDATE_SCHEDULE="off"
+  AUTO_RESTART_AFTER_UPDATE="yes"
+  EXTRA_ARGS=""
+
+  if [[ -f "${CFG_FILE}" ]]; then
+    while IFS='=' read -r raw_key raw_val || [[ -n "${raw_key}" ]]; do
+      raw_key="${raw_key#"${raw_key%%[![:space:]]*}"}"
+      [[ -z "${raw_key}" || "${raw_key:0:1}" == "#" ]] && continue
+      raw_val="${raw_val#"${raw_val%%[![:space:]]*}"}"
+      raw_val="${raw_val%"${raw_val##*[![:space:]]}"}"
+      if [[ "${#raw_val}" -ge 2 && "${raw_val:0:1}" == '"' && "${raw_val: -1}" == '"' ]]; then
+        raw_val="${raw_val:1:${#raw_val}-2}"
+        raw_val="${raw_val//\\\"/\"}"
+        raw_val="${raw_val//\\\\/\\}"
+      fi
+      case "${raw_key}" in
+        ENABLED) ENABLED="${raw_val}" ;;
+        DATA_DIR) DATA_DIR="${raw_val}" ;;
+        VARIANT) VARIANT="${raw_val}" ;;
+        CHANNEL) CHANNEL="${raw_val}" ;;
+        WEB_PORT) WEB_PORT="${raw_val}" ;;
+        SAFE_URL) SAFE_URL="${raw_val}" ;;
+        UPDATE_SCHEDULE) UPDATE_SCHEDULE="${raw_val}" ;;
+        AUTO_RESTART_AFTER_UPDATE) AUTO_RESTART_AFTER_UPDATE="${raw_val}" ;;
+        EXTRA_ARGS) EXTRA_ARGS="${raw_val}" ;;
+      esac
+    done < "${CFG_FILE}"
+  fi
+
+  [[ "${ENABLED}" == "no" ]] || ENABLED="yes"
+  [[ -n "${DATA_DIR}" ]] || DATA_DIR="auto"
+  [[ "${VARIANT}" == "wanji" ]] || VARIANT="lucky"
+  [[ "${CHANNEL}" == "beta" ]] || CHANNEL="stable"
+  if ! [[ "${WEB_PORT}" =~ ^[0-9]+$ ]] || (( WEB_PORT < 1 || WEB_PORT > 65535 )); then
+    WEB_PORT="16601"
+  fi
+  if [[ -n "${SAFE_URL}" ]]; then
+    [[ "${SAFE_URL:0:1}" == "/" ]] || SAFE_URL="/${SAFE_URL}"
+    if ! [[ "${SAFE_URL}" =~ ^/[A-Za-z0-9._/-]*$ ]]; then
+      SAFE_URL=""
+    fi
+    [[ "${SAFE_URL}" == "/" ]] && SAFE_URL=""
+  fi
+  case "${UPDATE_SCHEDULE}" in
+    daily|weekly|monthly) ;;
+    *) UPDATE_SCHEDULE="off" ;;
+  esac
+  [[ "${AUTO_RESTART_AFTER_UPDATE}" == "no" ]] || AUTO_RESTART_AFTER_UPDATE="yes"
+  if ! [[ "${EXTRA_ARGS}" =~ ^[A-Za-z0-9._/:=\ -]*$ ]]; then
+    EXTRA_ARGS=""
+  fi
+}
+
+update_cfg_key() {
+  local target_key="$1"
+  local new_val="$2"
+  local escaped tmp_cfg
+  escaped="${new_val//\\/\\\\}"
+  escaped="${escaped//\"/\\\"}"
+  mkdir -p "$(dirname "${CFG_FILE}")"
+  tmp_cfg="${CFG_FILE}.tmp.$$"
+  if [[ -f "${CFG_FILE}" ]]; then
+    awk -v k="${target_key}" -v v="${escaped}" '
+      BEGIN { found = 0 }
+      index($0, k "=") == 1 {
+        print k "=\"" v "\""
+        found = 1
+        next
+      }
+      { print }
+      END {
+        if (!found) print k "=\"" v "\""
+      }
+    ' "${CFG_FILE}" > "${tmp_cfg}"
+  else
+    printf '%s="%s"\n' "${target_key}" "${escaped}" > "${tmp_cfg}"
+  fi
+  mv "${tmp_cfg}" "${CFG_FILE}"
+}
+
+DATA_DIR_ACTUAL=""
+DATA_REASON=""
+CORE_DIR=""
+CONFIG_DIR=""
+BACKUP_DIR=""
+LOG_DIR=""
+BIN=""
+META_FILE=""
+LOG_FILE=""
+CTL_LOG_FILE=""
+
+say() {
+  printf '%s\n' "$*"
+}
+
+ctl_log() {
+  local target="${CTL_LOG_FILE:-${FALLBACK_LOG_DIR}/luckyctl.log}"
+  mkdir -p "$(dirname "${target}")" 2>/dev/null || true
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "${target}" 2>/dev/null || true
+}
+
+die() {
+  ctl_log "ERROR: $*"
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+is_safe_custom_dir() {
+  local d="$1"
+  [[ "${d}" == /* ]] || return 1
+  [[ "${d}" != *".."* && "${d}" != *"//"* ]] || return 1
+  case "${d}" in
+    /|/boot|/etc|/etc/*|/usr|/usr/*|/var|/var/*|/bin|/sbin|/lib|/lib64|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/run|/run/*|/tmp)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+is_writable_dir() {
+  local dir="$1" probe
+  mkdir -p "${dir}" 2>/dev/null || return 1
+  probe="${dir}/.lucky-write-test.$$"
+  : > "${probe}" 2>/dev/null || return 1
+  rm -f "${probe}" 2>/dev/null || true
+  return 0
+}
+
+choose_data_dir() {
+  local candidate parent disk
+
+  if [[ "${DATA_DIR}" != "auto" && -n "${DATA_DIR}" ]]; then
+    candidate="${PREFIX}${DATA_DIR}"
+    if is_safe_custom_dir "${DATA_DIR}" && is_writable_dir "${candidate}"; then
+      DATA_DIR_ACTUAL="${candidate}"
+      DATA_REASON="configured"
+      return 0
+    fi
+    DATA_REASON="configured-unavailable"
+  fi
+
+  parent="${PREFIX}/mnt/user/appdata"
+  candidate="${parent}/${PLUGIN}"
+  if [[ -d "${parent}" && -w "${parent}" ]] && is_writable_dir "${candidate}"; then
+    DATA_DIR_ACTUAL="${candidate}"
+    DATA_REASON="array-appdata"
+    return 0
+  fi
+
+  parent="${PREFIX}/mnt/cache/appdata"
+  candidate="${parent}/${PLUGIN}"
+  if [[ -d "${parent}" && -w "${parent}" ]] && is_writable_dir "${candidate}"; then
+    DATA_DIR_ACTUAL="${candidate}"
+    DATA_REASON="cache-appdata"
+    return 0
+  fi
+
+  for disk in "${PREFIX}"/mnt/disk*; do
+    [[ -d "${disk}/appdata" ]] || continue
+    candidate="${disk}/appdata/${PLUGIN}"
+    if [[ -w "${disk}/appdata" ]] && is_writable_dir "${candidate}"; then
+      DATA_DIR_ACTUAL="${candidate}"
+      DATA_REASON="disk-appdata"
+      return 0
+    fi
+  done
+
+  candidate="${BOOT_DIR}/data"
+  if is_writable_dir "${candidate}"; then
+    DATA_DIR_ACTUAL="${candidate}"
+    [[ -n "${DATA_REASON}" ]] || DATA_REASON="boot-fallback"
+    return 0
+  fi
+
+  die "No writable data directory found"
+}
+
+dir_has_files() {
+  local d="$1"
+  [[ -d "${d}" ]] && [[ -n "$(ls -A "${d}" 2>/dev/null)" ]]
+}
+
+ensure_layout() {
+  load_cfg
+  choose_data_dir
+  CORE_DIR="${DATA_DIR_ACTUAL}/core"
+  CONFIG_DIR="${DATA_DIR_ACTUAL}/config"
+  BACKUP_DIR="${DATA_DIR_ACTUAL}/backups"
+  LOG_DIR="${DATA_DIR_ACTUAL}/logs"
+  BIN="${CORE_DIR}/lucky"
+  META_FILE="${CORE_DIR}/metadata.env"
+  LOG_FILE="${LOG_DIR}/lucky.log"
+  CTL_LOG_FILE="${LOG_DIR}/luckyctl.log"
+
+  mkdir -p "${CORE_DIR}" "${CONFIG_DIR}" "${BACKUP_DIR}" "${LOG_DIR}" "${RUN_DIR}"
+
+  local boot_data="${BOOT_DIR}/data"
+  if [[ -d "${boot_data}" && "${DATA_DIR_ACTUAL}" != "${boot_data}" ]]; then
+    if [[ -x "${boot_data}/core/lucky" && ! -x "${BIN}" ]]; then
+      cp "${boot_data}/core/lucky" "${BIN}" 2>/dev/null || true
+      chmod 0755 "${BIN}" 2>/dev/null || true
+      [[ -f "${boot_data}/core/metadata.env" && ! -f "${META_FILE}" ]] && cp "${boot_data}/core/metadata.env" "${META_FILE}" 2>/dev/null || true
+      ctl_log "Migrated core binary from boot-fallback to ${DATA_DIR_ACTUAL}"
+    fi
+    if dir_has_files "${boot_data}/config" && ! dir_has_files "${CONFIG_DIR}"; then
+      (cd "${boot_data}/config" && tar -cf - .) | (cd "${CONFIG_DIR}" && tar -xf -) 2>/dev/null || true
+      ctl_log "Migrated Lucky configuration from boot-fallback to ${DATA_DIR_ACTUAL}"
+    fi
+  fi
+}
+
+rotate_log_if_needed() {
+  local f="$1" size
+  [[ -f "${f}" ]] || return 0
+  size="$(wc -c < "${f}" 2>/dev/null | tr -d '[:space:]')"
+  if [[ "${size}" =~ ^[0-9]+$ ]] && (( size > 10485760 )); then
+    mv "${f}" "${f}.1" 2>/dev/null || true
+  fi
+}
+
+sha256_file() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "${file}" | awk '{print tolower($NF)}'
+  else
+    die "No SHA-256 tool available (sha256sum/shasum/openssl)"
+  fi
+}
+
+verify_binary() {
+  local file="$1"
+  [[ -s "${file}" ]] || return 1
+  if [[ "${LUCKY_TEST_ALLOW_SCRIPT_BIN:-0}" == "1" ]]; then
+    local shebang
+    shebang="$(dd if="${file}" bs=2 count=1 2>/dev/null || true)"
+    [[ "${shebang}" == "#!" ]] && return 0
+  fi
+  local magic
+  magic="$(od -An -tu1 -N6 "${file}" 2>/dev/null | awk 'NF>=6 {printf "%s %s %s %s %s %s", $1,$2,$3,$4,$5,$6; exit}')"
+  [[ "${magic}" == "127 69 76 70 2 1" ]]
+}
+
+fetch_file() {
+  local url="$1"
+  local out="$2"
+  local part="${out}.part.$$"
+  rm -f "${part}"
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL --connect-timeout 15 --max-time 240 --retry 1 -o "${part}" "${url}" 2>/dev/null; then
+      mv "${part}" "${out}"
+      return 0
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    if wget -q -T 30 -O "${part}" "${url}" 2>/dev/null; then
+      mv "${part}" "${out}"
+      return 0
+    fi
+  fi
+  rm -f "${part}"
+  return 1
+}
+
+extract_html_entries() {
+  awk '
+  {
+    s = $0
+    while (match(s, /href[ \t]*=[ \t]*["\047][^"\047]*["\047]/)) {
+      v = substr(s, RSTART, RLENGTH)
+      s = substr(s, RSTART + RLENGTH)
+      sub(/^[^=]*=[ \t]*["\047]/, "", v)
+      sub(/["\047]$/, "", v)
+      sub(/^\.\//, "", v)
+      sub(/\/$/, "", v)
+      if (v ~ /^[A-Za-z0-9][A-Za-z0-9._+-]*$/) print v
+    }
+  }' | sort -u
+}
+
+resolve_from_official_mirror() {
+  local base_url="$1"
+  local variant="$2"
+  local channel="$3"
+  local tmp_dir="$4"
+  local root_html="${tmp_dir}/root.html"
+  local rel_html="${tmp_dir}/rel.html"
+  local sums_file="${tmp_dir}/checksums.txt"
+
+  fetch_file "${base_url}/" "${root_html}" || return 1
+
+  local release_tag
+  release_tag="$(
+    extract_html_entries < "${root_html}" | awk -v ch="${channel}" '
+      function natural(s, key, n) {
+        key = ""
+        while (match(s, /[0-9]+/)) {
+          n = substr(s, RSTART, RLENGTH)
+          key = key substr(s, 1, RSTART - 1)
+          s = substr(s, RSTART + RLENGTH)
+          sub(/^0+/, "", n)
+          key = key sprintf("%04d", length(n)) n
+        }
+        return key s
+      }
+      /^v[0-9][A-Za-z0-9._+-]*$/ {
+        if (ch == "stable" && $0 !~ /^v[0-9]+(\.[0-9]+)*$/) next
+        match($0, /^v[0-9]+(\.[0-9]+)*/)
+        base = substr($0, 1, RLENGTH)
+        tag = substr($0, RLENGTH + 1)
+        print natural(base), (tag == "" ? 1 : 0) natural(tolower(tag)), $0
+      }
+    ' | sort -r | awk 'NR==1 {print $NF}'
+  )"
+  [[ -n "${release_tag}" ]] || return 1
+
+  fetch_file "${base_url}/${release_tag}/" "${rel_html}" || return 1
+  local product_dir
+  product_dir="$(
+    extract_html_entries < "${rel_html}" | awk -v v="${variant}" '
+      $0 ~ ("^[0-9][A-Za-z0-9._+-]*_" v "$") { print; exit }
+    '
+  )"
+  [[ -n "${product_dir}" ]] || return 1
+
+  local core_ver="${product_dir%_"${variant}"}"
+  local suffix=""
+  [[ "${variant}" == "wanji" ]] && suffix="_wanji"
+  local asset_name="lucky_${core_ver}_Linux_x86_64${suffix}.tar.gz"
+  local asset_url="${base_url}/${release_tag}/${product_dir}/${asset_name}"
+
+  fetch_file "${base_url}/${release_tag}/${product_dir}/checksums.txt" "${sums_file}" || return 1
+  local expected_sha
+  expected_sha="$(
+    tr -d '\015' < "${sums_file}" | awk -v f="${asset_name}" '
+      NF >= 2 {
+        name = $2
+        sub(/^\*/, "", name)
+        if (name == f && length($1) == 64) {
+          print tolower($1)
+          exit
+        }
+      }
+    '
+  )"
+  [[ "${expected_sha}" =~ ^[0-9a-f]{64}$ ]] || return 1
+
+  printf '%s|%s|%s|%s\n' "${core_ver}" "${asset_name}" "${asset_url}" "${expected_sha}"
+  return 0
+}
+
+resolve_from_github() {
+  local variant="$1"
+  local tmp_dir="$2"
+  local json_file="${tmp_dir}/gh.json"
+
+  fetch_file "${GITHUB_API_URL}" "${json_file}" || return 1
+  local tag
+  tag="$(sed -n 's/^[[:space:]]*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "${json_file}" | head -n 1)"
+  [[ -n "${tag}" ]] || return 1
+  local core_ver="${tag#v}"
+  local suffix=""
+  [[ "${variant}" == "wanji" ]] && suffix="_wanji"
+  local asset_name="lucky_${core_ver}_Linux_x86_64${suffix}.tar.gz"
+  if ! grep -q "\"${asset_name}\"" "${json_file}"; then
+    return 1
+  fi
+  local asset_url="${GITHUB_DL_BASE}/${tag}/${asset_name}"
+  printf '%s|%s|%s|%s\n' "${core_ver}" "${asset_name}" "${asset_url}" "unverified-github-fallback"
+  return 0
+}
+
+resolve_upstream() {
+  local variant="$1"
+  local channel="$2"
+  local tmp_dir="$3"
+  local mirror resolved
+
+  for mirror in ${MIRRORS_LIST}; do
+    mirror="${mirror%/}"
+    if resolved="$(resolve_from_official_mirror "${mirror}" "${variant}" "${channel}" "${tmp_dir}")"; then
+      printf '%s|%s\n' "${resolved}" "${mirror}"
+      return 0
+    fi
+  done
+
+  if resolved="$(resolve_from_github "${variant}" "${tmp_dir}")"; then
+    printf '%s|%s\n' "${resolved}" "github-releases"
+    return 0
+  fi
+
+  return 1
+}
+
+read_installed_meta() {
+  INSTALLED_VERSION=""
+  INSTALLED_VARIANT=""
+  INSTALLED_CHANNEL=""
+  INSTALLED_SHA256=""
+  INSTALLED_SOURCE=""
+  UPDATED_AT=""
+  if [[ -f "${META_FILE}" ]]; then
+    while IFS='=' read -r k v || [[ -n "${k}" ]]; do
+      case "${k}" in
+        INSTALLED_VERSION) INSTALLED_VERSION="${v}" ;;
+        INSTALLED_VARIANT) INSTALLED_VARIANT="${v}" ;;
+        INSTALLED_CHANNEL) INSTALLED_CHANNEL="${v}" ;;
+        INSTALLED_SHA256) INSTALLED_SHA256="${v}" ;;
+        INSTALLED_SOURCE) INSTALLED_SOURCE="${v}" ;;
+        UPDATED_AT) UPDATED_AT="${v}" ;;
+      esac
+    done < "${META_FILE}"
+  fi
+}
+
+sync_runtime_binary() {
+  [[ -x "${BIN}" ]] || return 1
+  mkdir -p "$(dirname "${RUNTIME_BIN}")"
+  if [[ ! -x "${RUNTIME_BIN}" ]] || ! cmp -s "${BIN}" "${RUNTIME_BIN}" 2>/dev/null; then
+    cp "${BIN}" "${RUNTIME_BIN}.tmp.$$" || return 1
+    chmod 0755 "${RUNTIME_BIN}.tmp.$$" || return 1
+    mv "${RUNTIME_BIN}.tmp.$$" "${RUNTIME_BIN}" || return 1
+  fi
+  if [[ ! -e "${PUBLIC_SYMLINK}" || -L "${PUBLIC_SYMLINK}" ]]; then
+    ln -sf "${RUNTIME_BIN}" "${PUBLIC_SYMLINK}" 2>/dev/null || true
+  fi
+  return 0
+}
+
+is_running() {
+  [[ -s "${PID_FILE}" ]] || return 1
+  local pid cmdline
+  pid="$(tr -d '[:space:]' < "${PID_FILE}" 2>/dev/null || true)"
+  [[ "${pid}" =~ ^[0-9]+$ ]] || return 1
+  kill -0 "${pid}" 2>/dev/null || return 1
+
+  if [[ -r "/proc/${pid}/cmdline" ]]; then
+    cmdline="$(tr '\000' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    [[ "${cmdline}" == *"lucky"* ]] || return 1
+  elif command -v ps >/dev/null 2>&1; then
+    cmdline="$(ps -p "${pid}" -o command= 2>/dev/null || true)"
+    if [[ -n "${cmdline}" && "${cmdline}" != *"lucky"* ]]; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+probe_backend() {
+  local code rc
+  if command -v curl >/dev/null 2>&1; then
+    code="$(curl -sS -o /dev/null --connect-timeout 1 --max-time 2 -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/" 2>/dev/null)"
+    rc=$?
+    if [[ "${code}" =~ ^[1-5][0-9][0-9]$ ]] || (( rc == 52 )); then
+      printf 'yes'
+      return 0
+    fi
+    printf 'no'
+    return 1
+  fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/${WEB_PORT}") 2>/dev/null; then
+    exec 3>&-
+    printf 'yes'
+    return 0
+  fi
+  printf 'no'
+  return 1
+}
+
+host_ip() {
+  local ip=""
+  if command -v hostname >/dev/null 2>&1; then
+    ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  fi
+  if [[ -z "${ip}" ]] && command -v ipconfig >/dev/null 2>&1; then
+    ip="$(ipconfig getifaddr en0 2>/dev/null || true)"
+  fi
+  [[ -n "${ip}" ]] || ip="127.0.0.1"
+  printf '%s' "${ip}"
+}
+
+backup_config() {
+  ensure_layout
+  if ! dir_has_files "${CONFIG_DIR}"; then
+    say "Config directory is empty; nothing to back up"
+    return 0
+  fi
+  local stamp archive
+  stamp="$(date '+%Y%m%d-%H%M%S')"
+  archive="${BACKUP_DIR}/lucky-config-${stamp}-$$.tar.gz"
+  (cd "${CONFIG_DIR}" && tar -czf "${archive}" .) || die "Failed to create config backup"
+  # Retain latest 10 backups
+  local count=0 f
+  while IFS= read -r f; do
+    [[ -n "${f}" ]] || continue
+    count=$((count + 1))
+    if (( count > 10 )); then
+      rm -f "${f}" 2>/dev/null || true
+    fi
+  done < <(ls -1t "${BACKUP_DIR}"/lucky-config-*.tar.gz 2>/dev/null || true)
+  ctl_log "Created configuration snapshot: ${archive}"
+  say "${archive}"
+}
+
+install_core() {
+  ensure_layout
+  local tmp_dir resolved core_ver asset_name asset_url expected_sha source_name archive actual_sha
+  tmp_dir="$(mktemp -d)"
+  if ! resolved="$(resolve_upstream "${VARIANT}" "${CHANNEL}" "${tmp_dir}")"; then
+    rm -rf "${tmp_dir}"
+    die "Unable to resolve Lucky (${VARIANT}/${CHANNEL}) from official mirrors or GitHub"
+  fi
+
+  IFS='|' read -r core_ver asset_name asset_url expected_sha source_name <<< "${resolved}"
+  archive="${tmp_dir}/${asset_name}"
+  ctl_log "Downloading ${asset_name} from ${source_name} (${asset_url})"
+
+  if ! fetch_file "${asset_url}" "${archive}"; then
+    rm -rf "${tmp_dir}"
+    die "Failed to download ${asset_name} from ${source_name}"
+  fi
+
+  actual_sha="$(sha256_file "${archive}")"
+  if [[ "${expected_sha}" != "unverified-github-fallback" && "${actual_sha}" != "${expected_sha}" ]]; then
+    rm -rf "${tmp_dir}"
+    die "SHA-256 verification failed for ${asset_name} (expected ${expected_sha}, got ${actual_sha})"
+  fi
+
+  mkdir -p "${tmp_dir}/extract"
+  if ! tar -xzf "${archive}" -C "${tmp_dir}/extract" 2>/dev/null; then
+    rm -rf "${tmp_dir}"
+    die "Failed to extract ${asset_name}"
+  fi
+
+  local extracted_bin=""
+  if [[ -f "${tmp_dir}/extract/lucky" ]]; then
+    extracted_bin="${tmp_dir}/extract/lucky"
+  else
+    extracted_bin="$(find "${tmp_dir}/extract" -maxdepth 2 -type f -name 'lucky' | head -n 1 || true)"
+  fi
+
+  if [[ -z "${extracted_bin}" ]] || ! verify_binary "${extracted_bin}"; then
+    rm -rf "${tmp_dir}"
+    die "Extracted Lucky binary failed ELF64 x86_64 integrity validation"
+  fi
+  chmod 0755 "${extracted_bin}"
+
+  if dir_has_files "${CONFIG_DIR}"; then
+    backup_config >/dev/null || true
+  fi
+
+  local was_running="no"
+  is_running && was_running="yes"
+
+  if [[ -x "${BIN}" ]]; then
+    cp "${BIN}" "${CORE_DIR}/lucky.prev" 2>/dev/null || true
+    chmod 0755 "${CORE_DIR}/lucky.prev" 2>/dev/null || true
+  fi
+  if [[ -f "${META_FILE}" ]]; then
+    cp "${META_FILE}" "${META_FILE}.prev" 2>/dev/null || true
+  fi
+
+  cp "${extracted_bin}" "${BIN}.new.$$" || { rm -rf "${tmp_dir}"; die "Failed to stage new core binary"; }
+  chmod 0755 "${BIN}.new.$$"
+  mv "${BIN}.new.$$" "${BIN}"
+  rm -rf "${tmp_dir}"
+
+  cat > "${META_FILE}" <<EOF
+INSTALLED_VERSION=${core_ver}
+INSTALLED_VARIANT=${VARIANT}
+INSTALLED_CHANNEL=${CHANNEL}
+INSTALLED_SHA256=${actual_sha}
+INSTALLED_SOURCE=${source_name}
+UPDATED_AT=$(date '+%Y-%m-%d %H:%M:%S')
+EOF
+
+  sync_runtime_binary || die "Failed to synchronize runtime binary ${RUNTIME_BIN}"
+  ctl_log "Installed Lucky core: variant=${VARIANT} version=${core_ver} sha256=${actual_sha} source=${source_name}"
+
+  if [[ "${was_running}" == "yes" && "${AUTO_RESTART_AFTER_UPDATE}" == "yes" ]]; then
+    stop_service >/dev/null 2>&1 || true
+    if ! start_service >/dev/null 2>&1; then
+      ctl_log "New core failed to start; rolling back to previous core"
+      if [[ -x "${CORE_DIR}/lucky.prev" ]]; then
+        mv "${CORE_DIR}/lucky.prev" "${BIN}"
+        [[ -f "${META_FILE}.prev" ]] && mv "${META_FILE}.prev" "${META_FILE}"
+        sync_runtime_binary || true
+        start_service >/dev/null 2>&1 || true
+      fi
+      die "New core ${core_ver} failed to start; rolled back to previous working binary"
+    fi
+  fi
+
+  say "Installed ${VARIANT} v${core_ver} (${source_name})"
+}
+
+check_update() {
+  ensure_layout
+  read_installed_meta
+  local tmp_dir resolved core_ver asset_name asset_url expected_sha source_name
+  tmp_dir="$(mktemp -d)"
+  if ! resolved="$(resolve_upstream "${VARIANT}" "${CHANNEL}" "${tmp_dir}")"; then
+    rm -rf "${tmp_dir}"
+    die "Failed to query upstream version for ${VARIANT}/${CHANNEL}"
+  fi
+  rm -rf "${tmp_dir}"
+  IFS='|' read -r core_ver asset_name asset_url expected_sha source_name <<< "${resolved}"
+
+  local update_available="no"
+  if [[ -z "${INSTALLED_VERSION}" || "${INSTALLED_VERSION}" != "${core_ver}" || "${INSTALLED_VARIANT}" != "${VARIANT}" ]]; then
+    update_available="yes"
+  fi
+
+  cat <<EOF
+installed_version=${INSTALLED_VERSION:-none}
+installed_variant=${INSTALLED_VARIANT:-none}
+target_variant=${VARIANT}
+target_channel=${CHANNEL}
+latest_version=${core_ver}
+source=${source_name}
+update_available=${update_available}
+EOF
+}
+
+start_service() {
+  ensure_layout
+  if is_running; then
+    say "Lucky is already running (PID $(cat "${PID_FILE}"))"
+    return 0
+  fi
+
+  sync_runtime_binary || die "Lucky core is not installed yet; run repair or install-core first"
+  rotate_log_if_needed "${LOG_FILE}"
+  touch "${LOG_FILE}"
+
+  local -a extra_arr=()
+  if [[ -n "${EXTRA_ARGS}" ]]; then
+    set -f
+    # shellcheck disable=SC2206
+    extra_arr=(${EXTRA_ARGS})
+    set +f
+  fi
+
+  (
+    cd "${CONFIG_DIR}" || exit 1
+    if (( ${#extra_arr[@]} > 0 )); then
+      nohup "${RUNTIME_BIN}" -cd "${CONFIG_DIR}" "${extra_arr[@]}" >> "${LOG_FILE}" 2>&1 &
+    else
+      nohup "${RUNTIME_BIN}" -cd "${CONFIG_DIR}" >> "${LOG_FILE}" 2>&1 &
+    fi
+    echo $! > "${PID_FILE}"
+  )
+
+  local tries=0
+  while (( tries < 6 )); do
+    sleep 0.3
+    if is_running; then
+      ctl_log "Started Lucky service (PID $(cat "${PID_FILE}"), config=${CONFIG_DIR})"
+      say "Lucky started (PID $(cat "${PID_FILE}"))"
+      return 0
+    fi
+    tries=$((tries + 1))
+  done
+
+  rm -f "${PID_FILE}"
+  die "Lucky failed to stay running; inspect ${LOG_FILE}"
+}
+
+stop_service() {
+  ensure_layout
+  if ! is_running; then
+    rm -f "${PID_FILE}"
+    say "Lucky is already stopped"
+    return 0
+  fi
+
+  local pid count=0
+  pid="$(tr -d '[:space:]' < "${PID_FILE}")"
+  kill -TERM "${pid}" 2>/dev/null || true
+
+  while kill -0 "${pid}" 2>/dev/null && (( count < 30 )); do
+    sleep 0.5
+    count=$((count + 1))
+  done
+
+  if kill -0 "${pid}" 2>/dev/null; then
+    kill -KILL "${pid}" 2>/dev/null || true
+    sleep 0.2
+  fi
+
+  rm -f "${PID_FILE}"
+  ctl_log "Stopped Lucky service (PID ${pid})"
+  say "Lucky stopped"
+}
+
+restart_service() {
+  stop_service >/dev/null
+  start_service
+}
+
+apply_schedule() {
+  load_cfg
+  mkdir -p "$(dirname "${CRON_FILE}")" 2>/dev/null || true
+  local ctl_exec="/usr/local/emhttp/plugins/${PLUGIN}/scripts/luckyctl"
+  case "${UPDATE_SCHEDULE}" in
+    daily)
+      printf '# Generated by unraid-lucky\n17 4 * * * root %s update-core >> /var/log/unraid-lucky-cron.log 2>&1\n' "${ctl_exec}" > "${CRON_FILE}"
+      ;;
+    weekly)
+      printf '# Generated by unraid-lucky\n23 4 * * 1 root %s update-core >> /var/log/unraid-lucky-cron.log 2>&1\n' "${ctl_exec}" > "${CRON_FILE}"
+      ;;
+    monthly)
+      printf '# Generated by unraid-lucky\n29 4 1 * * root %s update-core >> /var/log/unraid-lucky-cron.log 2>&1\n' "${ctl_exec}" > "${CRON_FILE}"
+      ;;
+    *)
+      rm -f "${CRON_FILE}" 2>/dev/null || true
+      ;;
+  esac
+  ctl_log "Applied update schedule: ${UPDATE_SCHEDULE}"
+  say "Update schedule set to ${UPDATE_SCHEDULE}"
+}
+
+repair_environment() {
+  ensure_layout
+  read_installed_meta
+  if [[ ! -x "${BIN}" || "${INSTALLED_VARIANT}" != "${VARIANT}" ]]; then
+    install_core >/dev/null
+  else
+    sync_runtime_binary || die "Failed to prepare runtime Lucky binary"
+  fi
+  apply_schedule >/dev/null
+  start_service >/dev/null
+  say "Lucky environment is ready and running"
+}
+
+autostart_service() {
+  ensure_layout
+  apply_schedule >/dev/null 2>&1 || true
+  if [[ "${ENABLED}" != "yes" ]]; then
+    ctl_log "Autostart skipped (ENABLED=${ENABLED})"
+    return 0
+  fi
+  if [[ ! -x "${BIN}" ]]; then
+    ctl_log "Core missing during autostart; attempting background install"
+    install_core >/dev/null 2>&1 || {
+      ctl_log "Autostart core download failed; waiting for manual repair"
+      return 0
+    }
+  fi
+  start_service >/dev/null
+}
+
+run_rescue() {
+  ensure_layout
+  sync_runtime_binary || die "Lucky core is not installed"
+  local op="${1:-}"
+  local arg="${2:-}"
+  local -a cmd_args=("-cd" "${CONFIG_DIR}")
+
+  case "${op}" in
+    unlock)
+      cmd_args+=("-rUnlock")
+      ;;
+    reset-user)
+      cmd_args+=("-rResetUser")
+      ;;
+    cancel-safe-url)
+      cmd_args+=("-rCancelSafeURL")
+      ;;
+    disable-2fa)
+      cmd_args+=("-rDisable2FA")
+      ;;
+    allow-internet)
+      cmd_args+=("-rSetAllowInternetaccess" "true")
+      ;;
+    deny-internet)
+      cmd_args+=("-rSetAllowInternetaccess" "false")
+      ;;
+    set-http-port)
+      if ! [[ "${arg}" =~ ^[0-9]+$ ]] || (( arg < 1 || arg > 65535 )); then
+        die "Invalid HTTP port: ${arg}"
+      fi
+      cmd_args+=("-rSetHttpAdminPort" "${arg}")
+      ;;
+    *)
+      die "Unsupported rescue operation: ${op}"
+      ;;
+  esac
+
+  local out rc
+  out="$(cd "${CONFIG_DIR}" && "${RUNTIME_BIN}" "${cmd_args[@]}" 2>&1)"
+  rc=$?
+  if (( rc != 0 )); then
+    die "Rescue command '${op}' failed (exit ${rc}): ${out}"
+  fi
+
+  if [[ "${op}" == "cancel-safe-url" ]]; then
+    update_cfg_key "SAFE_URL" ""
+  elif [[ "${op}" == "set-http-port" ]]; then
+    update_cfg_key "WEB_PORT" "${arg}"
+  fi
+
+  ctl_log "Executed emergency rescue '${op}' ${arg}"
+  say "Rescue '${op}' completed${out:+: ${out}}"
+}
+
+import_legacy() {
+  ensure_layout
+  if ! dir_has_files "${LEGACY_LUCKYCONF}"; then
+    die "Legacy config directory not found or empty: ${LEGACY_LUCKYCONF}"
+  fi
+  if dir_has_files "${CONFIG_DIR}"; then
+    backup_config >/dev/null || true
+  fi
+  (cd "${LEGACY_LUCKYCONF}" && tar -cf - .) | (cd "${CONFIG_DIR}" && tar -xf -) || die "Failed to import legacy config"
+  ctl_log "Imported legacy configuration from ${LEGACY_LUCKYCONF} into ${CONFIG_DIR}"
+  say "Imported legacy Lucky configuration into ${CONFIG_DIR}"
+}
+
+list_backups() {
+  ensure_layout
+  ls -1t "${BACKUP_DIR}"/lucky-config-*.tar.gz 2>/dev/null || true
+}
+
+status_text() {
+  ensure_layout
+  read_installed_meta
+  local running="no" pid="" backend="no" core_exists="no" core_size="-" runtime_state="missing"
+  local ip web_url next_action backup_count="0" latest_backup="-" legacy_detected="no"
+
+  if is_running; then
+    running="yes"
+    pid="$(tr -d '[:space:]' < "${PID_FILE}")"
+    backend="$(probe_backend || true)"
+  fi
+
+  if [[ -x "${BIN}" ]]; then
+    core_exists="yes"
+    core_size="$(ls -lh "${BIN}" 2>/dev/null | awk '{print $5}')"
+    [[ -x "${RUNTIME_BIN}" ]] && runtime_state="${RUNTIME_BIN}"
+  fi
+
+  backup_count="$(ls -1 "${BACKUP_DIR}"/lucky-config-*.tar.gz 2>/dev/null | wc -l | tr -d '[:space:]')"
+  latest_backup="$(ls -1t "${BACKUP_DIR}"/lucky-config-*.tar.gz 2>/dev/null | head -n 1 || true)"
+  [[ -n "${latest_backup}" ]] && latest_backup="$(basename "${latest_backup}")" || latest_backup="-"
+
+  dir_has_files "${LEGACY_LUCKYCONF}" && legacy_detected="yes"
+
+  ip="$(host_ip)"
+  web_url="http://${ip}:${WEB_PORT}${SAFE_URL}"
+
+  if [[ "${core_exists}" != "yes" || ( -n "${INSTALLED_VARIANT}" && "${INSTALLED_VARIANT}" != "${VARIANT}" ) ]]; then
+    next_action="repair"
+  elif [[ "${running}" != "yes" ]]; then
+    next_action="start"
+  elif [[ "${backend}" != "yes" ]]; then
+    next_action="restart"
+  else
+    next_action="open"
+  fi
+
+  cat <<EOF
+running=${running}
+pid=${pid}
+backend=${backend}
+enabled=${ENABLED}
+data_dir=${DATA_DIR_ACTUAL}
+data_mode=${DATA_REASON}
+variant=${VARIANT}
+channel=${CHANNEL}
+core_installed=${core_exists}
+core_version=${INSTALLED_VERSION:-not-installed}
+core_variant=${INSTALLED_VARIANT:-none}
+core_channel=${INSTALLED_CHANNEL:-none}
+core_source=${INSTALLED_SOURCE:-none}
+core_updated_at=${UPDATED_AT:--}
+core_size=${core_size}
+core_path=${BIN}
+runtime_bin=${runtime_state}
+config_dir=${CONFIG_DIR}
+backup_dir=${BACKUP_DIR}
+backup_count=${backup_count}
+latest_backup=${latest_backup}
+log_file=${LOG_FILE}
+ctl_log_file=${CTL_LOG_FILE}
+web_port=${WEB_PORT}
+safe_url=${SAFE_URL}
+web_url=${web_url}
+update_schedule=${UPDATE_SCHEDULE}
+auto_restart_after_update=${AUTO_RESTART_AFTER_UPDATE}
+legacy_dir_detected=${legacy_detected}
+next_action=${next_action}
+EOF
+}
+
+show_logs() {
+  ensure_layout
+  local kind="${1:-service}"
+  local lines="${2:-160}"
+  [[ "${lines}" =~ ^[0-9]+$ ]] || lines=160
+  if [[ "${kind}" == "ctl" ]]; then
+    tail -n "${lines}" "${CTL_LOG_FILE}" 2>/dev/null || true
+  else
+    tail -n "${lines}" "${LOG_FILE}" 2>/dev/null || true
+  fi
+}
+
+clear_logs() {
+  ensure_layout
+  : > "${LOG_FILE}" 2>/dev/null || true
+  : > "${CTL_LOG_FILE}" 2>/dev/null || true
+  ctl_log "Cleared Lucky logs"
+  say "Logs cleared"
+}
+
+case "${1:-status}" in
+  start)
+    start_service
+    ;;
+  stop)
+    stop_service
+    ;;
+  restart)
+    restart_service
+    ;;
+  status)
+    status_text
+    ;;
+  autostart)
+    autostart_service
+    ;;
+  repair|bootstrap)
+    repair_environment
+    ;;
+  install-core|update-core)
+    install_core
+    ;;
+  check-update)
+    check_update
+    ;;
+  backup)
+    backup_config
+    ;;
+  list-backups)
+    list_backups
+    ;;
+  import-legacy)
+    import_legacy
+    ;;
+  apply-schedule)
+    apply_schedule
+    ;;
+  rescue)
+    shift
+    run_rescue "${1:-}" "${2:-}"
+    ;;
+  logs)
+    shift
+    show_logs "${1:-service}" "${2:-160}"
+    ;;
+  clear-logs)
+    clear_logs
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status|autostart|repair|install-core|update-core|check-update|backup|list-backups|import-legacy|apply-schedule|rescue|logs|clear-logs}" >&2
+    exit 1
+    ;;
+esac

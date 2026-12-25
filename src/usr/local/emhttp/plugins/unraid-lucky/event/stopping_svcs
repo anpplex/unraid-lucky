@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+PREFIX="${LUCKY_ROOT_PREFIX:-}"
+CTL="${PREFIX}/usr/local/emhttp/plugins/unraid-lucky/scripts/luckyctl"
+if [[ -x "${CTL}" ]]; then
+  "${CTL}" stop >/dev/null 2>&1 || true
+fi
+exit 0

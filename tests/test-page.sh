@@ -43,7 +43,9 @@ for token in \
   'data-rescue="allow-internet"' \
   'data-rescue="set-http-port"' \
   '<dialog id="lk-dialog"' \
-  'aria-labelledby="lk-dialog-title"'; do
+  'aria-labelledby="lk-dialog-title"' \
+  '!Array.isArray(parsed.data)' \
+  '状态读取失败'; do
   if [[ "$HTML" != *"$token"* ]]; then
     echo "FAIL: rendered Lucky.page missing expected token: $token" >&2
     exit 1

@@ -15,7 +15,7 @@ if (!headers_sent()) {
     header('Content-Type: application/json; charset=utf-8');
 }
 
-function lucky_json_reply(bool $ok, string $message, array $data = []): void
+function lucky_json_reply(bool $ok, string $message, ?array $data = null): void
 {
     echo json_encode(
         ['ok' => $ok, 'message' => $message, 'data' => $data],
@@ -241,9 +241,21 @@ function lucky_collect_state(string $ctl): array
 }
 
 $expectedCsrf = lucky_read_csrf_token($varIni);
-$providedCsrf = (string)($_POST['csrf_token'] ?? '');
-if ($expectedCsrf === '' || !hash_equals($expectedCsrf, $providedCsrf)) {
-    lucky_json_reply(false, 'CSRF token validation failed. Please refresh the Unraid page.');
+$providedCsrf = $_POST['csrf_token'] ?? ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+// Unraid's auto_prepend_file (local_prepend.php) validates POST csrf_token and then unsets it.
+$validatedByPrepend = (
+    $providedCsrf === null
+    && function_exists('csrf_terminate')
+    && isset($_SERVER['REQUEST_METHOD'])
+    && $_SERVER['REQUEST_METHOD'] === 'POST'
+    && isset($_SERVER['SCRIPT_NAME'])
+    && $_SERVER['SCRIPT_NAME'] !== '/login.php'
+    && $_SERVER['SCRIPT_NAME'] !== '/auth-request.php'
+);
+if (!$validatedByPrepend) {
+    if ($expectedCsrf === '' || !is_string($providedCsrf) || !hash_equals($expectedCsrf, $providedCsrf)) {
+        lucky_json_reply(false, 'CSRF token validation failed. Please refresh the Unraid page.');
+    }
 }
 
 $action = (string)($_POST['action'] ?? '');

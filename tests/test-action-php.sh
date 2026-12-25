@@ -68,9 +68,35 @@ call_api() {
   ' "$json_post" "$ACTION_PHP"
 }
 
-# 1. Invalid CSRF token must fail
+# 1. Invalid CSRF token must fail (when local_prepend.php is absent)
 R_BAD_CSRF="$(call_api '{"action":"status","csrf_token":"wrong"}')"
-python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] is False and "CSRF" in d["message"], d' "$R_BAD_CSRF"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] is False and "CSRF" in d["message"], d; assert d["data"] is None or d["data"] == {}, d' "$R_BAD_CSRF"
+
+# 1b. Simulate Unraid 7.4.1 local_prepend.php: defines csrf_terminate(), validates token, then unsets $_POST['csrf_token']
+R_PREPEND_OK="$(LUCKY_ROOT_PREFIX="$SANDBOX" LUCKY_TEST_ALLOW_SCRIPT_BIN=1 php -r '
+  function csrf_terminate($reason) { exit("TERMINATED:" . $reason); }
+  $_SERVER["REQUEST_METHOD"] = "POST";
+  $_SERVER["SCRIPT_NAME"] = "/plugins/unraid-lucky/include/Action.php";
+  $_POST = ["action" => "status"];
+  require $argv[1];
+' "$ACTION_PHP")"
+python3 -c '
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["ok"] is True, d
+assert d["data"]["core_version"] == "3.8.1", d
+assert d["data"]["data_mode"] == "array-appdata", d
+' "$R_PREPEND_OK"
+
+# 1c. Even if local_prepend.php is loaded, an explicit wrong csrf_token still fails
+R_PREPEND_BAD="$(LUCKY_ROOT_PREFIX="$SANDBOX" LUCKY_TEST_ALLOW_SCRIPT_BIN=1 php -r '
+  function csrf_terminate($reason) { exit("TERMINATED:" . $reason); }
+  $_SERVER["REQUEST_METHOD"] = "POST";
+  $_SERVER["SCRIPT_NAME"] = "/plugins/unraid-lucky/include/Action.php";
+  $_POST = ["action" => "status", "csrf_token" => "wrong"];
+  require $argv[1];
+' "$ACTION_PHP")"
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["ok"] is False and "CSRF" in d["message"], d' "$R_PREPEND_BAD"
 
 # 2. Valid status request
 R_STATUS="$(call_api '{"action":"status","csrf_token":"test-csrf-token-12345"}')"

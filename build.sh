@@ -157,7 +157,12 @@ cat > "${DIST_DIR}/${PLG_FILE}" <<EOF_PLG
 <Description>${DESCRIPTION}</Description>
 
 <CHANGES>
-### &version;
+### 2026.12.25.2
+- Fix Unraid 7.x WebGUI status error caused by double CSRF verification after local_prepend.php unsets the POST csrf_token field.
+- Prevent failed API responses from rendering empty state as "core not installed" / "service stopped", and surface real status read errors directly in the panel.
+- Add right padding to select inputs so Unraid theme dropdown arrows do not crowd option labels.
+
+### 2026.12.25.1
 - Initial open-source release of unraid-lucky by APEX.
 - Support both Standard Lucky and full-featured Wanji (万吉) core variants with shared persistent configuration.
 - Resolve latest v3 releases directly from official Lucky mirrors (release.66666.host / lucky666.cn) with GitHub fallback and strict SHA-256 + ELF64 verification.

@@ -2,6 +2,7 @@
 <Plugin>
   <Name>unraid-lucky</Name>
   <PluginURL>https://raw.githubusercontent.com/anpplex/unraid-lucky/main/dist/unraid-lucky.plg</PluginURL>
+  <PluginAuthor>APEX</PluginAuthor>
   <Project>https://github.com/anpplex/unraid-lucky</Project>
   <Support>https://github.com/anpplex/unraid-lucky/issues</Support>
   <Category>Network:Proxy Network:DNS Network:Management Tools:Utilities</Category>

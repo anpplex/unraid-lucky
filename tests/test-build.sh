@@ -60,6 +60,7 @@ downloads = [f for f in files if f.find("URL") is not None]
 assert len(downloads) == 1, f"Expected one downloaded <FILE>, found {len(downloads)}"
 pkg = downloads[0]
 assert pkg.get("Name") == f"/boot/config/plugins/unraid-lucky/{pkg_name}", f"Unexpected Name: {pkg.get('Name')}"
+assert (pkg.get("Run") or "").startswith("upgradepkg"), "Downloaded package is not installed with upgradepkg"
 url = pkg.findtext("URL").strip()
 assert url.endswith(f"/main/dist/{pkg_name}"), f"URL does not point at the built package: {url}"
 sha = (pkg.findtext("SHA256") or "").strip()

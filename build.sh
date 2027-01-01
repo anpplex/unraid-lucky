@@ -169,27 +169,13 @@ cat > "${DIST_DIR}/${PLG_FILE}" <<EOF_PLG
 - Provide modern adaptive light/dark Settings UI, configuration snapshots, and one-click official -r* emergency self-rescue controls.
 </CHANGES>
 
-<FILE Name="&pluginLOC;/&packageFile;">
+<FILE Name="&pluginLOC;/&packageFile;" Run="upgradepkg --install-new --reinstall">
 <URL>&packageURL;</URL>
 <SHA256>&packageSHA;</SHA256>
 </FILE>
 
 <FILE Run="/bin/bash">
 <INLINE>
-set -e
-ACTUAL_SHA=""
-if command -v sha256sum >/dev/null 2>&amp;1; then
-  ACTUAL_SHA="\$(sha256sum "&pluginLOC;/&packageFile;" | awk '{print tolower(\$1)}')"
-elif command -v shasum >/dev/null 2>&amp;1; then
-  ACTUAL_SHA="\$(shasum -a 256 "&pluginLOC;/&packageFile;" | awk '{print tolower(\$1)}')"
-fi
-if [ -n "\$ACTUAL_SHA" ] &amp;&amp; [ "\$ACTUAL_SHA" != "&packageSHA;" ]; then
-  echo "ERROR: SHA-256 mismatch for &pluginLOC;/&packageFile;" >&amp;2
-  rm -f "&pluginLOC;/&packageFile;"
-  exit 1
-fi
-upgradepkg --install-new --reinstall "&pluginLOC;/&packageFile;"
-echo "&packageSHA;  &pluginLOC;/&packageFile;" > &pluginLOC;/package.sha256
 for old_pkg in &pluginLOC;/&name;-*.txz; do
   [ -e "\$old_pkg" ] || continue
   [ "\$(basename "\$old_pkg")" = "&packageFile;" ] || rm -f "\$old_pkg"

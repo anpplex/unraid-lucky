@@ -399,11 +399,22 @@ resolve_from_github() {
   local suffix=""
   [[ "${variant}" == "wanji" ]] && suffix="_wanji"
   local asset_name="lucky_${core_ver}_Linux_x86_64${suffix}.tar.gz"
-  if ! grep -q "\"${asset_name}\"" "${json_file}"; then
-    return 1
-  fi
+  local expected_sha
+  expected_sha="$(
+    awk -v f="${asset_name}" '
+      /^[[:space:]]*"name":/ { hit = index($0, "\"" f "\"") }
+      hit && /^[[:space:]]*"digest":[[:space:]]*"sha256:/ {
+        sub(/^.*"sha256:/, "")
+        sub(/".*$/, "")
+        print tolower($0)
+        exit
+      }
+    ' "${json_file}"
+  )"
+  [[ "${expected_sha}" =~ ^[0-9a-f]{64}$ ]] || return 1
+
   local asset_url="${GITHUB_DL_BASE}/${tag}/${asset_name}"
-  printf '%s|%s|%s|%s\n' "${core_ver}" "${asset_name}" "${asset_url}" "unverified-github-fallback"
+  printf '%s|%s|%s|%s\n' "${core_ver}" "${asset_name}" "${asset_url}" "${expected_sha}"
   return 0
 }
 
@@ -558,7 +569,7 @@ install_core() {
   fi
 
   actual_sha="$(sha256_file "${archive}")"
-  if [[ "${expected_sha}" != "unverified-github-fallback" && "${actual_sha}" != "${expected_sha}" ]]; then
+  if [[ "${actual_sha}" != "${expected_sha}" ]]; then
     rm -rf "${tmp_dir}"
     die "SHA-256 verification failed for ${asset_name} (expected ${expected_sha}, got ${actual_sha})"
   fi

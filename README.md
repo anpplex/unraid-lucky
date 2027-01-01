@@ -14,7 +14,7 @@
 ## 核心特性
 
 1. **轻量插件架构，拒绝大二进制污染与 U 盘磨损**
-   - `.plg` 仅内嵌约 20KB 的控制层与 WebUI（既支持在线 `pluginURL` 检查升级，也支持离线单文件 `.plg` 上传安装）。
+   - `.plg` 为纯文本清单，控制层与 WebUI 打包为约 34KB 的 `.txz`，由 Unraid 插件管理器下载到 U 盘并核对 SHA-256（支持在线 `pluginURL` 检查升级，也支持离线安装）。
    - 核心与配置自动优先落盘 `/mnt/user/appdata/unraid-lucky`（按序回退 `cache` -> `disk*` -> `boot`），阵列就绪后自动完成平滑迁移；每次 Unraid 重启直接复用 `appdata` 已缓存核心，零重复下载、零引导 U 盘写入磨损。
 2. **官方三源高可用拉取 + `checksums.txt` SHA-256 强校验**
    - 按 `https://release.66666.host` -> `https://lucky666.cn/release` -> `GitHub Releases` 自动探活解析最新 v3 发布版（避免仅盯 GitHub 历史归档导致版本停滞）。
@@ -48,7 +48,10 @@ plugin install https://raw.githubusercontent.com/anpplex/unraid-lucky/main/dist/
 
 ### 方式二：离线 / 手动上传 `.plg` 安装
 
-下载本仓库 [`dist/unraid-lucky.plg`](dist/unraid-lucky.plg)（已自包含控制层 `.txz`），上传到 Unraid 后在 **`Plugins` -> `Install Plugin`** 选择该文件安装。
+下载本仓库 [`dist/`](dist/) 目录中的 `unraid-lucky.plg` 与同版本的 `.txz`：
+
+1. 先将 `.txz` 放到 Unraid 的 `/boot/config/plugins/unraid-lucky/`（目录不存在时请先创建）。
+2. 再在 **`Plugins` -> `Install Plugin`** 选择 `unraid-lucky.plg` 安装。`.txz` 已存在时，插件管理器不会再次下载。
 
 ---
 
@@ -122,7 +125,7 @@ bash tests/test-build.sh
 
 ### Highlights
 
-- **Self-contained lightweight `.plg`**: Embeds only the ~20 KB control & WebGUI layer while downloading upstream cores on demand into `/mnt/user/appdata/unraid-lucky` to protect your Unraid USB flash drive.
+- **Lightweight, readable `.plg`**: Downloads the ~34 KB control & WebGUI package with a pinned SHA-256, and downloads upstream cores on demand into `/mnt/user/appdata/unraid-lucky` to protect your Unraid USB flash drive.
 - **Multi-mirror upstream resolution & SHA-256 verification**: Resolves the latest v3 releases from official mirrors (`release.66666.host`, `lucky666.cn/release`) with GitHub fallback, verifying official `checksums.txt` SHA-256 digests and 64-bit ELF headers before atomic activation.
 - **Seamless `Lucky` / `Wanji` switching**: Switch between Standard `Lucky` and full `Wanji` (`stable` or `beta` channel) in one click while sharing the same persistent `config/` directory, backed by automatic pre-update configuration snapshots and automatic rollback on startup failure.
 - **Array-safe lifecycle**: Includes `event/started` and `event/stopping_svcs` hooks so Lucky stops cleanly via `SIGTERM` before Unraid unmounts user shares.

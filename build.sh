@@ -9,7 +9,8 @@ BUILD="1"
 AUTHOR="APEX"
 REPO_SLUG="${REPO_SLUG:-anpplex/unraid-lucky}"
 RAW_BASE="https://raw.githubusercontent.com/${REPO_SLUG}/main"
-PLUGIN_URL="${RAW_BASE}/dist/${NAME}.plg"
+DIST_URL="${RAW_BASE}/dist"
+PLUGIN_URL="${DIST_URL}/${NAME}.plg"
 LOGO_URL="${RAW_BASE}/assets/${NAME}.png"
 SUPPORT_URL="https://github.com/${REPO_SLUG}/issues"
 OVERVIEW="Lucky / Wanji (万吉) native network toolbox plugin for Unraid."
@@ -120,16 +121,11 @@ with open(out_txz, "wb") as out_fh:
     out_fh.write(compressed)
 PY
 
-read -r SHA256 BASE64_PATH < <(python3 - "${DIST_DIR}/${PKG_FILE}" "${BUILD_DIR}/pkg.b64" <<'PY'
-import base64, hashlib, sys, textwrap
-raw = open(sys.argv[1], "rb").read()
-sha = hashlib.sha256(raw).hexdigest()
-b64 = "\n".join(textwrap.wrap(base64.b64encode(raw).decode("ascii"), 76))
-open(sys.argv[2], "w", encoding="utf-8").write(b64)
-print(sha, sys.argv[2])
+SHA256="$(python3 - "${DIST_DIR}/${PKG_FILE}" <<'PY'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
 PY
-)
-BASE64_CONTENT="$(cat "${BASE64_PATH}")"
+)"
 
 cat > "${DIST_DIR}/${PLG_FILE}" <<EOF_PLG
 <?xml version='1.0' standalone='yes'?>
@@ -138,6 +134,8 @@ cat > "${DIST_DIR}/${PLG_FILE}" <<EOF_PLG
 <!ENTITY author      "${AUTHOR}">
 <!ENTITY version     "${VERSION}">
 <!ENTITY packageFile "${PKG_FILE}">
+<!ENTITY packageURL  "${DIST_URL}/&packageFile;">
+<!ENTITY packageSHA  "${SHA256}">
 <!ENTITY pluginLOC   "/boot/config/plugins/&name;">
 <!ENTITY pluginURL   "${PLUGIN_URL}">
 <!ENTITY supportURL  "${SUPPORT_URL}">
@@ -171,39 +169,17 @@ cat > "${DIST_DIR}/${PLG_FILE}" <<EOF_PLG
 - Provide modern adaptive light/dark Settings UI, configuration snapshots, and one-click official -r* emergency self-rescue controls.
 </CHANGES>
 
+<FILE Name="&pluginLOC;/&packageFile;" Run="upgradepkg --install-new --reinstall">
+<URL>&packageURL;</URL>
+<SHA256>&packageSHA;</SHA256>
+</FILE>
+
 <FILE Run="/bin/bash">
 <INLINE>
-mkdir -p &pluginLOC;
 for old_pkg in &pluginLOC;/&name;-*.txz; do
   [ -e "\$old_pkg" ] || continue
   [ "\$(basename "\$old_pkg")" = "&packageFile;" ] || rm -f "\$old_pkg"
 done
-exit 0
-</INLINE>
-</FILE>
-
-<FILE Name="&pluginLOC;/&packageFile;" Type="base64">
-<INLINE>
-${BASE64_CONTENT}
-</INLINE>
-</FILE>
-
-<FILE Run="/bin/bash">
-<INLINE>
-set -e
-ACTUAL_SHA=""
-if command -v sha256sum >/dev/null 2>&amp;1; then
-  ACTUAL_SHA="\$(sha256sum "&pluginLOC;/&packageFile;" | awk '{print tolower(\$1)}')"
-elif command -v shasum >/dev/null 2>&amp;1; then
-  ACTUAL_SHA="\$(shasum -a 256 "&pluginLOC;/&packageFile;" | awk '{print tolower(\$1)}')"
-fi
-if [ -n "\$ACTUAL_SHA" ] &amp;&amp; [ "\$ACTUAL_SHA" != "${SHA256}" ]; then
-  echo "ERROR: SHA-256 mismatch for &pluginLOC;/&packageFile;" >&amp;2
-  rm -f "&pluginLOC;/&packageFile;"
-  exit 1
-fi
-upgradepkg --install-new --reinstall "&pluginLOC;/&packageFile;"
-echo "${SHA256}  &pluginLOC;/&packageFile;" > &pluginLOC;/package.sha256
 if grep -q '^fsState="Started"' /var/local/emhttp/var.ini 2>/dev/null; then
   /usr/local/emhttp/plugins/&name;/scripts/luckyctl autostart >/var/log/unraid-lucky-install.log 2>&amp;1 &amp;
 fi

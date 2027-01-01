@@ -48,18 +48,23 @@ for expected in \
   echo "$ENTRIES" | grep -q "$expected" || { echo "FAIL: .txz missing $expected" >&2; exit 1; }
 done
 
-# 4. Verify embedded Base64 in .plg decodes cleanly to the exact .txz SHA-256
-python3 - "$PLG" "$SHA1" <<'PY'
-import base64, hashlib, re, sys
+# 4. Verify the .plg downloads the exact .txz by URL, pinned with its SHA-256, and embeds no package
+python3 - "$PLG" "$SHA1" "$(basename "$TXZ")" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
 
-plg = open(sys.argv[1], "r", encoding="utf-8").read()
-expected_sha = sys.argv[2]
-assert expected_sha in plg, "Expected txz SHA-256 not found in .plg"
-m = re.search(r'<FILE[^>]*Type="base64"[^>]*>\s*<INLINE>\s*(.*?)\s*</INLINE>', plg, re.S)
-assert m, "Could not locate Type=base64 <FILE><INLINE> package payload in .plg"
-raw = base64.b64decode(m.group(1))
-actual_sha = hashlib.sha256(raw).hexdigest()
-assert actual_sha == expected_sha, f"Embedded b64 sha mismatch: {actual_sha} != {expected_sha}"
+expected_sha, pkg_name = sys.argv[2], sys.argv[3]
+files = ET.parse(sys.argv[1]).getroot().findall("FILE")
+assert not [f for f in files if f.get("Type") == "base64"], ".plg still embeds a base64 payload"
+downloads = [f for f in files if f.find("URL") is not None]
+assert len(downloads) == 1, f"Expected one downloaded <FILE>, found {len(downloads)}"
+pkg = downloads[0]
+assert pkg.get("Name") == f"/boot/config/plugins/unraid-lucky/{pkg_name}", f"Unexpected Name: {pkg.get('Name')}"
+assert (pkg.get("Run") or "").startswith("upgradepkg"), "Downloaded package is not installed with upgradepkg"
+url = pkg.findtext("URL").strip()
+assert url.endswith(f"/main/dist/{pkg_name}"), f"URL does not point at the built package: {url}"
+sha = (pkg.findtext("SHA256") or "").strip()
+assert sha == expected_sha, f"<SHA256> mismatch: {sha} != {expected_sha}"
 PY
 
 # 5. Live upstream check (when network is available): verify luckyctl check-update resolves real official v3 release

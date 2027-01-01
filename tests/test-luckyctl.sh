@@ -59,7 +59,7 @@ PY
 
 # Build mock upstream release tree (CRLF checksums.txt + script binaries + real ELF64 binary + tampered package)
 python3 - "$MIRROR_ROOT" "$LUCKY_PORT" <<'PY'
-import hashlib, io, os, sys, tarfile
+import hashlib, io, json, os, sys, tarfile
 
 root = sys.argv[1]
 default_port = sys.argv[2]
@@ -153,6 +153,18 @@ elf_payload = b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 120
 elf_sha = make_tar(os.path.join(elf_mirror, "lucky_3.8.1_Linux_x86_64.tar.gz"), elf_payload)
 with open(os.path.join(elf_mirror, "checksums.txt"), "wb") as cf:
     cf.write(f"{elf_sha}  lucky_3.8.1_Linux_x86_64.tar.gz\r\n".encode("utf-8"))
+
+# Mock GitHub release: the wanji asset comes first with a different digest, so the lookup must match by name
+gh_asset = "lucky_3.5.0_Linux_x86_64.tar.gz"
+gh_sha = make_tar(os.path.join(root, "gh", "dl", "v3.5.0", gh_asset), elf_payload)
+for case, digest in [("good", f"sha256:{gh_sha}"), ("bad", "sha256:" + "0" * 64), ("missing", None)]:
+    release = {"tag_name": "v3.5.0", "name": "v3.5.0", "assets": [
+        {"name": "lucky_3.5.0_Linux_x86_64_wanji.tar.gz", "digest": "sha256:" + "1" * 64},
+        {"name": gh_asset, "digest": digest},
+        {"name": "lucky_3.5.0_Linux_armv7.tar.gz", "digest": "sha256:" + "2" * 64},
+    ]}
+    with open(os.path.join(root, "gh", f"{case}.json"), "w", encoding="utf-8") as f:
+        json.dump(release, f, indent=2)
 PY
 
 python3 -m http.server "$MIRROR_PORT" --bind 127.0.0.1 --directory "$MIRROR_ROOT" >/dev/null 2>&1 &
@@ -193,6 +205,28 @@ if LUCKY_ROOT_PREFIX="$SANDBOX" LUCKY_MIRRORS="http://127.0.0.1:${MIRROR_PORT}/b
   exit 1
 fi
 LUCKY_ROOT_PREFIX="$SANDBOX" LUCKY_MIRRORS="http://127.0.0.1:${MIRROR_PORT}/elf" LUCKY_GITHUB_API="http://127.0.0.1:${MIRROR_PORT}/dead" "$CTL" install-core >/dev/null
+rm -rf "$SANDBOX/boot/config/plugins/unraid-lucky/data" "$SANDBOX/usr/local/sbin/lucky-unraid"
+
+# 2b. GitHub fallback installs only when the release digest is present and matches
+run_gh() {
+  LUCKY_ROOT_PREFIX="$SANDBOX" \
+  LUCKY_MIRRORS="http://127.0.0.1:${MIRROR_PORT}/dead-primary" \
+  LUCKY_GITHUB_API="http://127.0.0.1:${MIRROR_PORT}/gh/$1.json" \
+  LUCKY_GITHUB_DL_BASE="http://127.0.0.1:${MIRROR_PORT}/gh/dl" \
+  "$CTL" install-core
+}
+for bad_case in bad missing; do
+  if run_gh "$bad_case" >/dev/null 2>&1; then
+    echo "FAIL: GitHub fallback accepted a release with a ${bad_case} digest" >&2
+    exit 1
+  fi
+  [[ ! -e "$SANDBOX/usr/local/sbin/lucky-unraid" ]] || {
+    echo "FAIL: GitHub fallback installed a core with a ${bad_case} digest" >&2
+    exit 1
+  }
+done
+OUT_GH="$(run_gh good)"
+assert_contains "$OUT_GH" "Installed lucky v3.5.0 (github-releases)" "GitHub fallback installs a core with a matching digest"
 rm -rf "$SANDBOX/boot/config/plugins/unraid-lucky/data" "$SANDBOX/usr/local/sbin/lucky-unraid"
 
 # 3. Install core on boot-fallback (tests primary mirror fallback -> backup mirror + CRLF checksums.txt + stable filter -> 3.8.1)
